@@ -9,6 +9,11 @@
 # refuses to push if tools/leakscan.sh finds anything in site/ (local.env's LEAK_PATTERN is
 # required). The sources on main are pushed with plain git, after `tools/leakscan.sh --git`.
 #
+# It also refuses unless site/ was built (tools/build.sh --site) from exactly the commit that is
+# on origin/main, with no uncommitted or untracked file: the publish replaces the whole site, so
+# a stale checkout would roll other people's packages back. PUBLISH_CHECK_ONLY=1 runs those
+# checks and stops.
+#
 # PAGES_REPO=owner/name picks another repository. COMMIT_TRAILER adds lines to the commit
 # message. The first run also turns GitHub Pages on (branch gh-pages, root).
 set -euo pipefail
@@ -22,6 +27,41 @@ site=$root/site
 work=$root/.pages
 
 [ -f "$site/index.json" ] || { echo "no site/index.json: run tools/build.sh --site first" >&2; exit 1; }
+
+# A publish replaces the WHOLE site, and the rsync --delete below drops every archive the new
+# site/ lacks. So site/ must come from exactly what is on origin/main, with nothing uncommitted:
+# a site built from a checkout that lacks a commit already pushed rolls that package back and
+# deletes its newer archive. On 2026-11-28 a lock-chime publish from a stale main put
+# close-on-lock 1.1.0 back to 1.0.3 for 1.5 minutes, and an install on the car failed with
+# http_4xx (CoilShift's server takes the bytes by hash, and the archive was gone).
+git -C "$root" fetch -q origin main || { echo "refusing to publish: cannot fetch origin/main" >&2; exit 1; }
+head=$(git -C "$root" rev-parse HEAD)
+remote=$(git -C "$root" rev-parse origin/main)
+if [ "$head" != "$remote" ]; then
+    if git -C "$root" merge-base --is-ancestor "$head" "$remote"; then
+        why="this checkout is behind origin/main: pull (or rebase), then rebuild with tools/build.sh --site"
+    elif git -C "$root" merge-base --is-ancestor "$remote" "$head"; then
+        why="this checkout has commits that are not on origin/main: push them first, then rebuild"
+    else
+        why="this checkout and origin/main have diverged: rebase onto origin/main, push, then rebuild"
+    fi
+    echo "refusing to publish: $why (HEAD ${head:0:7}, origin/main ${remote:0:7})" >&2
+    exit 1
+fi
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+    echo "refusing to publish: the checkout has uncommitted or untracked files (git status), which a site build would include; commit and push them, or move them out" >&2
+    exit 1
+fi
+built=$(cat "$root/dist/site-built-from" 2>/dev/null || echo unknown)
+if [ "$built" != "$head" ]; then
+    echo "refusing to publish: site/ was not built from this commit (built from: $built; HEAD: ${head:0:7}); run tools/build.sh --site" >&2
+    exit 1
+fi
+if [ -n "${PUBLISH_CHECK_ONLY:-}" ]; then
+    echo "publish checks passed: site/ is built from ${head:0:7} = origin/main, nothing uncommitted (PUBLISH_CHECK_ONLY: nothing pushed)"
+    exit 0
+fi
+
 [ -f "$root/local.env" ] && . "$root/local.env"
 [ -n "${LEAK_PATTERN:-}" ] || { echo "refusing to publish: no LEAK_PATTERN in local.env (see local.env.example)" >&2; exit 1; }
 

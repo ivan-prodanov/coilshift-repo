@@ -92,6 +92,14 @@ PY
 failures=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
 
+# The commit this build starts from, or "dirty" when the checkout has uncommitted or untracked
+# files (see the site stamp at the end).
+if [ -z "$(git -C "$root" status --porcelain 2>/dev/null || echo unknown)" ]; then
+    built_from=$(git -C "$root" rev-parse HEAD)
+else
+    built_from=dirty
+fi
+
 rm -rf "$root/dist"
 mkdir -p "$root/dist/public" "$root/dist/private"
 new_digests=$(mktemp "${TMPDIR:-/tmp}/digests.XXXXXX")
@@ -225,6 +233,15 @@ fi
 if [ "$site" = 1 ]; then
     rm -rf "$root/site"
     "$csdk" repo build --name "tesla-fw-patches" "$root/dist/public" "$root/site"
+    # Which commit site/ came from, for tools/publish.sh: the commit taken when this build
+    # started if the checkout was clean then and is unchanged now, "dirty" otherwise. In dist/,
+    # so it is not published.
+    if [ "$built_from" != dirty ] && [ "$(git -C "$root" rev-parse HEAD 2>/dev/null)" = "$built_from" ] \
+        && [ -z "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+        printf '%s\n' "$built_from" > "$root/dist/site-built-from"
+    else
+        echo dirty > "$root/dist/site-built-from"
+    fi
     echo "site/ is ready: upload it as-is to a public HTTPS host (port 443)"
 fi
 count() { find "$root/dist/$1" -maxdepth 1 -name '*.csp' | wc -l | tr -d ' '; }

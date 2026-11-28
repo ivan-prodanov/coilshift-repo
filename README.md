@@ -79,7 +79,11 @@ from a repository listed in CoilShift, and the CoilShift server fetches that rep
    GitHub Pages serves at **`https://ivan-prodanov.github.io/coilshift-repo/`** (live since
    2026-11-20; served from `gh-pages` since the sources moved here). It refuses to push if
    `tools/leakscan.sh` finds the car's identifiers (local.env's `LEAK_PATTERN`), a tailnet
-   address or a local path in `site/`. Anyone with the URL can download every package. Bump a
+   address or a local path in `site/`. It also refuses unless `site/` was built from exactly
+   the commit on `origin/main`, with nothing uncommitted or untracked: a publish replaces the
+   whole site, so one from a stale checkout would roll other packages back and delete their
+   newer archives (`PUBLISH_CHECK_ONLY=1` runs just the checks). Anyone with the URL can
+   download every package. Bump a
    package's `version` whenever its archive changes, or cars that already have that version
    won't see the update.
 3. Add that URL on CoilShift's Repositories page and install from there. The daemon then
