@@ -38,8 +38,13 @@ single `LockChime.wav` the stock firmware supports.
    and choose USB in **Toybox > Boombox > Lock Sound**. Without it the car never plays the file this
    package swaps.
 4. **Install "Random lock chime" in CoilShift.** The line under its status says what's still missing
-   (a USB lock sound, the folder, usable clips) or `Ready: N clip(s) in 'LockChime'`. It's re-checked
-   when the service starts and after every lock.
+   (a USB lock sound, Lock Sound set to USB, the folder, usable clips) or
+   `Ready: N clip(s) in 'LockChime'`. It's re-checked when the service starts, after every lock, and
+   within 30 seconds of a change to the Lock Sound choice, the folder or `LockChime.wav`. The Lock
+   Sound is read from `GUI_pesLock` (`USBLock` is USB; `Random` never picks USB). Up to 1.1.2 there
+   was no 30-second re-check, so a stick the car mounted after the service started (after boot or a
+   wake) showed "isn't on any USB partition" until a lock read the file, which never happens unless
+   Lock Sound is USB. `test/run.sh` covers both on fakes.
 
 Removing the package puts your own lock sound back.
 

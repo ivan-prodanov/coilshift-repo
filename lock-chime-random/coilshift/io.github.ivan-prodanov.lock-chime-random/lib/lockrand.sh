@@ -4,6 +4,22 @@
 # The writable copy of the custom lock sound that QtCarAudiod re-reads on every lock. The car
 # only creates it once a USB lock sound is picked in Toybox (LockChime.wav at the USB root).
 LR_TARGET=${LCR_TARGET:-${CSDK_FAKE_ROOT:-}/home/tesla/.Tesla/data/LockChime.wav}
+LR_GDBUS=${LCR_GDBUS:-/usr/bin/gdbus}
+
+# lr_lock_sound: the choice in Toybox > Boombox > Lock Sound, read from the touchscreen process:
+# GUI_pesLock holds a sound id from externalspeakercollections.json ("USBLock", "ClownHorn",
+# "Random", ...). Only "USBLock" plays LR_TARGET: LockSoundPlayer::getCommand, and "Random" draws
+# from all but the last two entries (USBLock, Random). Fails when unreadable or empty.
+lr_lock_sound() {
+    local out
+    out=$("$LR_GDBUS" call --system --timeout 5 --dest com.tesla.CenterDisplay \
+        --object-path /LocalDataValue --method com.tesla.LocalDataValue.DataGetValueRequest \
+        GUI_pesLock 2>/dev/null) || return 1
+    case "$out" in "(true, '"*"')") ;; *) return 1 ;; esac
+    out=${out#"(true, '"}; out=${out%"')"}
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out"
+}
 
 # lr_folder: the USB folder name from the package setting (default LockChime).
 lr_folder() {
@@ -90,13 +106,17 @@ lr_reap_stale() {
 }
 
 # lr_status: put the driver's next setup step, or "Ready", in the package status CoilShift
-# shows under the patch. "degraded" (amber) means something is still to do.
+# shows under the patch. "degraded" (amber) means something is still to do. When the Lock Sound
+# can't be read, it's left out and the folder is checked as before.
 lr_status() {
-    local folder pool total n state reason
+    local folder pool total n state reason sound
     folder=$(lr_folder)
     if [ ! -f "$LR_TARGET" ]; then
         state=degraded
         reason="First turn on a USB lock sound: copy any LockChime.wav to the USB stick's top level, then choose USB in Toybox > Boombox > Lock Sound."
+    elif sound=$(lr_lock_sound) && [ "$sound" != USBLock ]; then
+        state=degraded
+        reason="Lock Sound is set to another sound, so your clips don't play. Choose USB in Toybox > Boombox > Lock Sound."
     elif ! pool=$(lr_pool "$folder"); then
         state=degraded
         reason="Add a '$folder' folder with your clips (WAV, mono, 48 kHz, 16-bit) to the USB stick. It isn't on any USB partition the car has mounted yet."
@@ -115,4 +135,17 @@ lr_status() {
     fi
     reason=${reason:0:250}
     csdk_api PUT /status "{\"state\":\"$state\",\"reason\":$(csdk_json_string "$reason")}" >/dev/null 2>&1 || true
+}
+
+# lr_signature: a cheap fingerprint of what lr_status depends on: whether LR_TARGET exists, the
+# Lock Sound, the folder's path and its listing (names, sizes, minutes). The service polls it and
+# re-runs lr_status (which opens every clip) only when it changes. It never opens a file in
+# LR_TARGET's folder, so the service's watcher sees nothing.
+lr_signature() {
+    local pool
+    [ -f "$LR_TARGET" ] && echo target
+    echo "sound=$(lr_lock_sound 2>/dev/null)"
+    pool=$(lr_pool "$(lr_folder)") || return 0
+    echo "pool=$pool"
+    ls -ln "$pool" 2>/dev/null
 }

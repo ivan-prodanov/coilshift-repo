@@ -9,6 +9,12 @@
 # stock sound back from CSDK_STATE. The backup is made in hooks/apply.sh. After start and each
 # lock the package status tells the driver what is still to set up, or that it's ready.
 #
+# Every STATUS_EVERY seconds the service also re-checks what the status depends on (the Lock
+# Sound, the USB folder, LockChime.wav) and refreshes the status when any of it changed. Up to
+# 1.1.2 there was no such check: the car mounts the stick after boot and after a wake, so a status
+# taken before that said "not mounted", and with any Lock Sound but USB no lock ever reads the
+# file, so it never changed.
+#
 # The watcher runs in the background with a known pid, writing to a FIFO, and the loop reads it
 # with a timeout. Up to 1.1.0 it was `inotifywait | while read` in the foreground: bash holds a
 # trap until a foreground pipeline ends, so a stop never ran the teardown, and once the service
@@ -26,7 +32,9 @@ TMP="$DATADIR/.cs-lockrand.$$.tmp"
 FIFO="$CSDK_STATE/lockrand.events"
 PIDFILE="$CSDK_STATE/lockrand.pids"
 FOLDER=$(lr_folder)
+STATUS_EVERY=${LCR_STATUS_EVERY:-30}   # seconds between status re-checks
 WATCHER=''
+SIG=''
 
 pick() {
     local pool seed
@@ -41,6 +49,16 @@ stage() {
     if lr_install "$f"; then
         csdk_log info "staged $(basename "$f")" 2>/dev/null || true
     fi
+}
+# status: refresh the package status and remember what it was taken from. The fingerprint comes
+# first: a change landing between the two then differs at the next re-check instead of being
+# recorded as already shown.
+status() { SIG=$(lr_signature); lr_status; }
+# recheck: refresh the status only if something it depends on changed since the last one.
+recheck() {
+    local s
+    s=$(lr_signature)
+    [ "$s" = "$SIG" ] || status
 }
 stop_watcher() {
     [ -n "$WATCHER" ] && kill "$WATCHER" 2>/dev/null
@@ -59,7 +77,7 @@ trap teardown TERM INT HUP
 lr_reap_stale "$PIDFILE"
 csdk_log info "random lock chime active (folder=$FOLDER)" 2>/dev/null || true
 stage       # prime the first lock
-lr_status
+status
 
 rm -f "$FIFO"
 if ! mkfifo -m 600 "$FIFO"; then
@@ -77,11 +95,18 @@ exec 3< "$FIFO"
 # timeout and for EOF alike, so ask the watcher itself: still running means it was a quiet spell;
 # gone (bash has reaped it) means it died, and the supervisor restarts us. 1.1.1 tested the
 # status (>128) instead, and so exited at the first quiet 2 s and restart-looped.
+# The re-check runs on the clock (bash's SECONDS), not on quiet ticks, so reads of other files in
+# the data folder can't hold it off.
+next=$((SECONDS + STATUS_EVERY))
 while :; do
     if read -r -t 2 name <&3; then
-        [ "$name" = "$BASENAME" ] && { stage; lr_status; }
+        [ "$name" = "$BASENAME" ] && { stage; status; }
     elif ! kill -0 "$WATCHER" 2>/dev/null; then
         break
+    fi
+    if [ "$SECONDS" -ge "$next" ]; then
+        next=$((SECONDS + STATUS_EVERY))
+        recheck
     fi
 done
 csdk_log warn "watcher exited; restarting" 2>/dev/null || true
