@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "io.github.ivan-prodanov.close-on-lock",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "sdk": ">=1.0 <2",
   "title": "Close frunk & trunk on lock",
-  "summary": "On every lock, unless in a driving gear: an open trunk closes, and an open frunk gets the open command again, which closes an aftermarket power frunk (a stock one ignores it). Sends the touchscreen's own trunk/frunk requests; reads lock, door and gear state twice a second.",
+  "summary": "When the car locks (not in R/N/D), an open frunk gets the open command again: that closes an aftermarket power frunk, a stock one ignores it. A lock refused because the trunk is open closes the trunk, then locks. Uses the touchscreen's own requests; polls lock state.",
   "capabilities": [
     "service"
   ],
