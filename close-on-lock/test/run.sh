@@ -1,16 +1,14 @@
 #!/bin/bash
-# Behaviour test for the close-on-lock service: runs bin/cs-closeonlock.sh against a fake gdbus
-# that plays the car, changes the car's state and checks which requests the service sends.
+# Behaviour test for the close-frunk-on-lock service: runs bin/cs-closeonlock.sh against a fake
+# gdbus that plays the car, changes the car's state and checks which requests the service sends.
 #
 # The fake car:
 #   - DataValues are files in $DV. A read must go to com.tesla.VehicleService and a write to
 #     com.tesla.CenterDisplay; anything else is recorded as WRONG-DEST and fails the check.
 #   - VAPI_doorState is DoorType names, empty when everything is shut (as on the real car).
-#   - A trunk Close loads $DV/lg_plan, one liftgate state per line. Each read of
-#     VAPI_trunkLiftgateState takes the next one, and "Closed" removes TrunkRear from the door
-#     state. With no plan the liftgate stays as it is.
-#   - With $DV/sim_lock, a Lock locks the car, but only with the trunk shut.
-#   - Lock attempts are pulses: a value that goes back to None / <invalid> shortly after.
+#   - With $DV/sim_frunk (an aftermarket power frunk), a frunk press removes TrunkFront from the
+#     door state. Without it (a stock frunk), the frunk stays open.
+#   - With $DV/sim_lock, a Lock locks the car, but only with the trunk and side doors shut.
 # Bash 3.2 safe, like the car. Usage: close-on-lock/test/run.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,13 +32,6 @@ done
 case "$m" in
     DataGetValueRequest)
         [ "$dest" = com.tesla.VehicleService ] || echo "WRONG-DEST read $name $dest" >> "$DV/sets"
-        if [ "$name" = VAPI_trunkLiftgateState ] && [ -s "$DV/lg_queue" ]; then
-            next=$(head -n 1 "$DV/lg_queue"); tail -n +2 "$DV/lg_queue" > "$DV/lg_queue.t"; mv "$DV/lg_queue.t" "$DV/lg_queue"
-            printf '%s' "$next" > "$DV/VAPI_trunkLiftgateState"
-            if [ "$next" = Closed ]; then
-                d=$(cat "$DV/VAPI_doorState"); printf '%s' "${d//TrunkRear/}" > "$DV/VAPI_doorState"
-            fi
-        fi
         if [ -f "$DV/$name" ] && [ "$(cat "$DV/$name")" != INVALID ]; then
             printf "(true, '%s')\n" "$(cat "$DV/$name")"
         else
@@ -50,11 +41,16 @@ case "$m" in
         [ "$dest" = com.tesla.CenterDisplay ] || echo "WRONG-DEST write $name $dest" >> "$DV/sets"
         printf '%s %s\n' "$name" "$value" >> "$DV/sets"
         v=${value#<\'}; v=${v%\'>}
-        if [ "$name $v" = "GUI_rearTrunkRequest Close" ] && [ -f "$DV/lg_plan" ]; then
-            cp "$DV/lg_plan" "$DV/lg_queue"
+        doors=$(cat "$DV/VAPI_doorState")
+        if [ "$name $v" = "GUI_frontTrunkRequest Pressed" ] && [ -f "$DV/sim_frunk" ]; then
+            case "$doors" in
+                *[!0-9]*|'') d=${doors//TrunkFront/}; d=${d#|}; d=${d%|} ;;
+                *) d=$(( doors & ~16 )) ;;
+            esac
+            printf '%s' "$d" > "$DV/VAPI_doorState"
         fi
         if [ "$name $v" = "GUI_lockRequest Lock" ] && [ -f "$DV/sim_lock" ]; then
-            case "$(cat "$DV/VAPI_doorState")" in *TrunkRear*) ;; *) printf true > "$DV/VAPI_isLocked" ;; esac
+            case "$doors" in *TrunkRear*|*Driver*|*Passenger*) ;; *) printf true > "$DV/VAPI_isLocked" ;; esac
         fi
         printf '(true,)\n' ;;
     *) exit 1 ;;
@@ -63,10 +59,8 @@ EOF
 chmod 755 "$work/gdbus"
 
 set_dv() { printf '%s' "$2" > "$state/$1"; }
-pulse() { set_dv "$1" "$2"; ( sleep "$3"; set_dv "$1" "$4" ) & }  # NAME VALUE SECONDS BACK-TO
 settle() { sleep 0.4; }
-long() { sleep 1.8; }
-plan() { printf '%s\n' "$@" > "$state/lg_plan"; }
+long() { sleep 1.2; }
 check() { # check NAME EXPECTED-SETS: compare the requests sent since the last check
     local got
     got=$(cat "$state/sets" 2>/dev/null)
@@ -81,105 +75,98 @@ check() { # check NAME EXPECTED-SETS: compare the requests sent since the last c
 check_locked() { # check_locked NAME WANT
     if [ "$(cat "$state/VAPI_isLocked")" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 (isLocked=$(cat "$state/VAPI_isLocked"))"; fails=$((fails + 1)); fi
 }
-check_log() { # check_log NAME TEXT: events.log has TEXT since the last check_log
-    if grep -q -- "$2" "$work/events.log.new" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1 (no '$2' in events.log)"; fails=$((fails + 1)); fi
+check_log() { # check_log NAME TEXT: events.log has TEXT
+    if grep -q -- "$2" "$work/events.log" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1 (no '$2' in events.log)"; fails=$((fails + 1)); fi
 }
-log_mark() { : > "$work/events.log.new"; tail -f -n 0 "$work/events.log" >> "$work/events.log.new" 2>/dev/null & TAILER=$!; }
-log_stop() { sleep 0.1; kill "$TAILER" 2>/dev/null; wait "$TAILER" 2>/dev/null; }
-lock_cycle() { set_dv VAPI_isLocked false; settle; set_dv VAPI_isLocked true; settle; }
-# arm [DOORS]: unlocked, the trunk open (and DOORS), idle pulse signals, a liftgate that
-# closes; wait for the baseline, drop the sets.
-arm() {
-    set_dv VAPI_isLocked false; set_dv VAPI_doorState "${1:-TrunkRear}"; set_dv VAPI_shiftState P
-    set_dv VAPI_lockRejected '<invalid>'; set_dv VAPI_lockIndication '<invalid>'; set_dv VAPI_lockRequestType None
-    set_dv VAPI_trunkLiftgateState EndOfTravel
-    plan Closing Closing Closing LatchEntry LatchClosing Closed
-    touch "$state/sim_lock"
+lock_cycle() { set_dv VAPI_isLocked false; settle; set_dv VAPI_isLocked true; long; }
+# parked [DOORS]: unlocked in Park, everything shut for a moment (so the service starts a fresh
+# opening of the frunk), then the frunk (and DOORS) open, the key present, nobody in the
+# driver's seat, walk-away lock on, a power frunk; wait, drop the sets.
+parked() {
+    set_dv VAPI_isLocked false; set_dv VAPI_doorState ''; set_dv VAPI_keyfobPresent true; sleep 0.2
+    set_dv VAPI_doorState "${1:-TrunkFront}"; set_dv VAPI_shiftState P
+    set_dv VAPI_keyfobPresent true; set_dv VAPI_driverPresent false
+    set_dv GUI_magicLockRequest true; set_dv GUI_walkAwayLocksExcludeHome false
+    set_dv GUI_locatedAtHomeHighPrecision '<redacted>'
+    set_dv GUI_carWashMode false; set_dv GUI_showroomMode false; set_dv GUI_transportMode false
+    touch "$state/sim_frunk" "$state/sim_lock"
     settle; : > "$state/sets"
 }
+walk_away() { set_dv VAPI_keyfobPresent false; long; }
 
-frunk="GUI_frontTrunkRequest <'Pressed'>
+press1="GUI_frontTrunkRequest <'Pressed'>
 GUI_frontTrunkRequest <'None'>"
-trunk="GUI_rearTrunkRequest <'Close'>
-GUI_rearTrunkRequest <'None'>"
-close_lock="$trunk
+press2="$press1
+$press1"
+press_lock="$press1
 GUI_lockRequest <'Lock'>
 GUI_lockRequest <'None'>"
 
 set_dv VAPI_isLocked true; set_dv VAPI_doorState TrunkFront; set_dv VAPI_shiftState P
-DV="$state" CSDK_PACKAGE_DIR="$pkg" CSDK_API_SOCKET="$work/no.sock" CSDK_TOKEN=x \
-    CL_GDBUS="$work/gdbus" CL_LOG="$work/events.log" CL_POLL=0.05 CL_FAST=0.02 CL_HOLD=0.1 \
-    CL_SETTLE=0.2 CL_STEP=0.02 CL_CLOSE_MAX=100 CL_START_MAX=10 CL_STALL_MAX=6 CL_LOCK_MAX=20 \
+set_dv VAPI_keyfobPresent true; touch "$state/sim_frunk"
+settings="$work/settings"; mkdir -p "$settings"   # no "enabled" file yet: the default, on
+switch() { printf '%s' "$1" > "$settings/enabled"; settle; }
+DV="$state" CSDK_PACKAGE_DIR="$pkg" CSDK_API_SOCKET="$work/no.sock" CSDK_TOKEN=x CSDK_SETTINGS="$settings" \
+    CL_GDBUS="$work/gdbus" CL_LOG="$work/events.log" CL_POLL=0.05 CL_GONE=4 CL_BACK=3 \
+    CL_HOLD=0.05 CL_STEP=0.02 CL_FOLLOW=10 CL_LOCK_MAX=10 \
     bash "$pkg/bin/cs-closeonlock.sh" &
 svc=$!
 settle
-check "starting up already locked sends nothing" ""
+check "starting up already locked, frunk open: nothing" ""
 
-echo "-- on lock (frunk)"
-lock_cycle;                                   check "lock, frunk open: frunk re-sent" "$frunk"
-set_dv VAPI_doorState '';  lock_cycle;        check "lock, all shut (empty door state): nothing" ""
+echo "-- on lock"
+lock_cycle;                                     check "lock, frunk open (power frunk): one press" "$press1"
+set_dv VAPI_doorState '';  lock_cycle;          check "lock, all shut (empty door state): nothing" ""
 set_dv VAPI_doorState TrunkFront; set_dv VAPI_shiftState D; lock_cycle
-                                              check "lock in D (drive-away): nothing" ""
-set_dv VAPI_shiftState INVALID; lock_cycle;   check "lock, gear unreadable: frunk re-sent" "$frunk"
+                                                check "lock in D (drive-away): nothing" ""
 set_dv VAPI_shiftState P
-set_dv VAPI_doorState 16; lock_cycle;         check "door state as a number: frunk" "$frunk"
-set_dv VAPI_doorState 0x10; lock_cycle;       check "door state as hex: frunk" "$frunk"
-set_dv VAPI_doorState INVALID; lock_cycle;    check "door state unreadable: nothing" ""
-set_dv VAPI_doorState TrunkFront
-set_dv VAPI_isLocked INVALID; settle; set_dv VAPI_isLocked true; settle
-                                              check "locked -> unreadable -> locked: nothing" ""
+set_dv VAPI_doorState 'TrunkFront|TrunkRear'; lock_cycle
+                                                check "lock, frunk and trunk open: frunk only" "$press1"
+rm -f "$state/sim_frunk"; set_dv VAPI_doorState TrunkFront; lock_cycle
+                                                check "lock, stock frunk: two presses, then given up" "$press2"
+check_log "  ...events.log says given up" "given up"
+lock_cycle;                                     check "  ...still open, locked again: no more presses" ""
+set_dv VAPI_doorState ''; settle; set_dv VAPI_doorState TrunkFront; touch "$state/sim_frunk"; lock_cycle
+                                                check "  ...shut and reopened: presses again" "$press1"
+set_dv VAPI_doorState 16; lock_cycle;           check "door state as a number: press" "$press1"
 
-echo "-- refused lock with the trunk open"
-log_mark
-arm; pulse VAPI_lockRequestType ActiveRemoteLock 0.3 None; pulse VAPI_lockRejected true 0.3 '<invalid>'; long
-log_stop
-                                              check "first app lock (a pulse): trunk closed, then locked" "$close_lock"
-                                              check_locked "  ...and the car is locked" true
-                                              check_log "  ...events.log names the attempt" "lock attempt with the trunk open (VAPI_lockRequestType=ActiveRemoteLock"
-arm; pulse VAPI_lockRequestType ActiveNFCLock 0.08 None; long
-                                              check "a short pulse (80 ms), key card: close, then lock" "$close_lock"
-arm; pulse VAPI_lockIndication 3 0.2 '<invalid>'; long
-                                              check "lock indication 3: close, then lock" "$close_lock"
-arm; pulse VAPI_lockRejected true 0.2 '<invalid>'; long
-                                              check "lock rejected alone: close, then lock" "$close_lock"
-arm 'TrunkFront|TrunkRear'; pulse VAPI_lockRequestType ActiveBLELock 0.2 None; long
-f_and_t="$close_lock
-$frunk"
-                                              check "frunk and trunk open: trunk closed, locked, then frunk re-sent" "$f_and_t"
-log_mark
-arm; plan Closing Closing BackOff Opening EndOfTravel; pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; long
-log_stop
-                                              check "obstacle (liftgate reverses): close sent, no lock" "$trunk"
-                                              check_locked "  ...and the car stays unlocked" false
-                                              check_log "  ...events.log says it reversed" "reversed while closing (BackOff)"
-plan Closing Closing LatchEntry LatchClosing Closed
-pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; long
-                                              check "  ...the next attempt closes and locks" "$close_lock"
-log_mark
-arm; rm -f "$state/lg_plan"; set_dv VAPI_trunkLiftgateState Off; pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; long
-log_stop
-                                              check "liftgate never starts: close sent, no lock" "$trunk"
-                                              check_log "  ...events.log says it did not start" "did not start closing (Off)"
-log_mark
-arm; plan Closing Closing Off Off Off Off Off Off Off Off Off Off; pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; long
-log_stop
-                                              check "liftgate stops halfway: close sent, no lock" "$trunk"
-                                              check_log "  ...events.log says it stopped" "stopped while closing (Off)"
-log_mark
-arm; rm -f "$state/sim_lock"; pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; long
-log_stop
-                                              check "the car refuses our lock: one try" "$close_lock"
-                                              check_log "  ...events.log says it did not lock" "did not report locked"
-set_dv VAPI_doorState TrunkRear; long;        check "  ...trunk reopened: our own lock does not re-trigger" ""
-arm; pulse VAPI_lockRequestType ActiveRemoteUnlock 0.2 None; pulse VAPI_lockIndication 2 0.2 '<invalid>'; long
-                                              check "unlock signals: nothing" ""
-arm 'DriverFront|TrunkRear'; pulse VAPI_lockRejected true 0.2 '<invalid>'; long
-                                              check "a side door open: nothing" ""
-arm; set_dv VAPI_shiftState D; pulse VAPI_lockRejected true 0.2 '<invalid>'; long
-                                              check "in D: nothing" ""
-set_dv VAPI_shiftState P
-arm; pulse VAPI_lockRequestType ActiveRemoteLock 0.2 None; set_dv VAPI_isLocked true; long
-                                              check "attempt, but the car locked after all: trunk closed on the lock" "$trunk"
+echo "-- departure (key walks away from the unlocked car)"
+parked; walk_away;                              check "key gone, frunk open: press, then lock" "$press_lock"
+check_locked "  ...and the car is locked" true
+check_log "  ...events.log has the timer" "departure timer started"
+parked; set_dv VAPI_keyfobPresent false; sleep 0.1; set_dv VAPI_keyfobPresent true; sleep 0.06; set_dv VAPI_keyfobPresent false; long
+                                                check "key back for one tick: ridden out, still departs" "$press_lock"
+parked; set_dv VAPI_keyfobPresent false; sleep 0.1; set_dv VAPI_keyfobPresent true; long
+                                                check "key back for good before the timer: nothing" ""
+walk_away;                                      check "  ...then gone again: departs" "$press_lock"
+parked; set_dv VAPI_driverPresent true; walk_away
+                                                check "someone in the driver's seat: nothing" ""
+parked 'TrunkFront|TrunkRear'; walk_away;       check "trunk open too: frunk closed, no lock (Close Trunk on Lock's part)" "$press1"
+check_locked "  ...and the car stays unlocked" false
+parked; set_dv GUI_magicLockRequest false; walk_away
+                                                check "Walk-Away Door Lock off: frunk closed, no lock" "$press1"
+parked; set_dv GUI_walkAwayLocksExcludeHome true; walk_away
+                                                check "exclude home on, home unreadable: frunk closed, no lock" "$press1"
+parked 'TrunkFront|DriverFront'; walk_away;     check "a side door open: nothing" ""
+parked; set_dv GUI_carWashMode true; walk_away; check "car wash mode: nothing" ""
+parked; set_dv VAPI_shiftState D; walk_away;    check "in D: nothing" ""
+parked; long;                                   check "key stays: nothing" ""
+parked; rm -f "$state/sim_frunk"; walk_away;    check "stock frunk: two presses, given up, no lock" "$press2"
+check_locked "  ...and the car stays unlocked" false
+parked; set_dv VAPI_keyfobPresent INVALID; long; check "key presence unreadable: nothing" ""
+
+echo "-- the switch (setting \"enabled\")"
+switch false
+check_log "switched off is logged" "switched off"
+set_dv VAPI_doorState TrunkFront; lock_cycle;   check "off: lock with the frunk open does nothing" ""
+parked; walk_away;                              check "off: walking away does nothing" ""
+set_dv VAPI_isLocked true; set_dv VAPI_doorState TrunkFront; settle
+switch true
+check_log "switched on is logged" "switched on"
+settle;                                         check "on again: a lock that happened while off does not count" ""
+lock_cycle;                                     check "on again: the next lock presses" "$press1"
+rm -f "$settings/enabled"; set_dv VAPI_doorState TrunkFront; lock_cycle
+                                                check "no settings file: the default, on" "$press1"
 
 kill -TERM "$svc"
 i=0; while kill -0 "$svc" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done

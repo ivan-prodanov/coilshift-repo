@@ -1,38 +1,42 @@
 #!/bin/bash
 # cs-closeonlock: CoilShift service (restart: always). Bash 3.2, the car's.
 #
-# Frunk (on lock): when the car locks, unless it is in a driving gear, an open frunk gets the
-#   touchscreen's "open frunk" again (GUI_frontTrunkRequest=Pressed). An aftermarket power
-#   frunk takes a second release as "close"; a stock frunk is already open, so nothing happens.
-#   The car locks with the frunk open, so the lock is the trigger. Car-verified on 1.0.1.
-#   A car that does lock with the trunk open gets the trunk closed here too.
+# Close frunk on lock: the frunk counterpart of CoilShift's own "Close Trunk on Lock"
+# (dev.coilshift.close-trunk, a native module that does the trunk, on walk-away and on lock).
+# An open frunk gets the touchscreen's "open frunk" again (GUI_frontTrunkRequest=Pressed). An
+# aftermarket power frunk takes a second release as "close" (car-verified on the owner's car);
+# a stock frunk is already open, so nothing happens. Two triggers, like close-trunk:
 #
-# Trunk (on a refused lock): the car refuses to lock while the trunk is open (car-verified), so
-#   there is no lock to react to. While the car is unlocked with the trunk open, the service
-#   watches the security controller's lock-attempt signals: VAPI_lockRequestType (a ...Lock
-#   source), VAPI_lockRejected (true) and VAPI_lockIndication (1 or 3). They are short pulses
-#   that read None / <invalid> between events (car-checked on 1.0.2, which polled every ~0.8 s
-#   through the touchscreen and missed one attempt in two), so they are sampled every FAST
-#   seconds from the vehicle process. If the car is still unlocked a moment after an attempt, a
-#   side door is not open and it is not in R, N or D:
-#     1. GUI_rearTrunkRequest=Close (the touchscreen trunk popup's close-only request).
-#     2. Follow the liftgate (VAPI_trunkLiftgateState) until VAPI_doorState shows it shut.
-#        Reversing (BackOff, Opening: an obstacle), stopping, never starting or taking longer
-#        than CLOSE_MAX seconds ends it there: no retry, no lock.
-#     3. GUI_lockRequest=Lock (the touchscreen's lock button), then check that it locked.
-#   One go per attempt.
+#   lock       the car locks (unlocked -> locked) with the frunk open. The car does lock with
+#              the frunk open (car-verified). Not in R, N or D (a drive-away lock).
+#   departure  the car is unlocked with the frunk open and the key (VAPI_keyfobPresent) has
+#              been gone for GONE ticks; a key back for fewer than BACK ticks is ridden out.
+#              Only in Park, with nobody in the driver's seat (VAPI_driverPresent), not in car
+#              wash mode and with the side doors shut. Once the frunk is shut, the car is locked
+#              (GUI_lockRequest=Lock) if its own walk-away lock would apply here
+#              (VehicleLinkUtils::enableWalkAwayLocks: Walk-Away Door Lock on, not in car
+#              wash, showroom or transport mode, not excluded at home) and nothing else is open.
 #
-# Reads go to the vehicle process (com.tesla.VehicleService): it decodes these values from CAN
-# and answers in ~7 ms; the touchscreen process takes ~66 ms per read (car-measured). Writes go
-# to the touchscreen process (com.tesla.CenterDisplay): it owns the GUI_ requests and hands them
-# to the vehicle process for the CAN bus, exactly like a tap (car-verified for the trunk Close
-# and the frunk). Each request goes back to None a second later, so the next one is a fresh
-# press. The SDK's PUT /v1/dv is not used: it skips a value the car already shows and keeps a
-# ledger entry. The car API has no lock event and these values have no D-Bus change signal.
+# The package's own switch is the bool setting "enabled" in CoilShift (default on). An outside
+# package can't add a row to the car's Locks settings the way Close Trunk on Lock does: that is
+# a native hook into QtCar, which CoilShift reserves for its own packages.
 #
-# VAPI_doorState reads as names, and as an EMPTY string when every closure is shut
-# (car-checked). 1.0.2 took that empty value for "unreadable" and never locked.
+# Each close is followed: up to FOLLOW steps for VAPI_doorState to show the frunk shut, then one
+# more press, then it gives up. At most MAX_PRESSES presses per opening of the frunk, so a
+# press never lands on a frunk that is still moving from the last one. Close Trunk on Lock sends
+# its second close after 8 s (its module's constants: key gone > 4999 ms, a return < 5001 ms
+# ridden out, 8000 ms, 10000 ms, 20000 ms, a 500 ms timer); that is safe for the trunk, whose
+# Close never reopens it. The frunk release is a toggle for a power-frunk kit, so a second press
+# on a kit still closing would reverse it: the second press waits 20 s.
 #
+# Reads go to the vehicle process (com.tesla.VehicleService, ~7 ms per read; the touchscreen
+# process takes ~66 ms). Writes go to the touchscreen process (com.tesla.CenterDisplay), which
+# owns the GUI_ requests and hands them to the vehicle process for the CAN bus, exactly like a
+# tap. Each request goes back to None a second later, so the next one is a fresh press. None of
+# these values is a short pulse, so a read every POLL seconds is enough: idle, four reads a
+# second (~2-3 % of one core). The car API has no lock event and these values have no D-Bus change signal.
+#
+# VAPI_doorState reads as DoorType names, and as an empty string when everything is shut.
 # Besides CoilShift's own (sealed) log, every event goes to $CSDK_RUN/events.log in plain text
 # with the uptime, so a car test can be read over SSH.
 set -u
@@ -42,16 +46,14 @@ set -u
 GDBUS=${CL_GDBUS:-/usr/bin/gdbus}
 RSVC=${CL_RSVC:-com.tesla.VehicleService}   # reads
 WSVC=${CL_WSVC:-com.tesla.CenterDisplay}    # writes
-POLL=${CL_POLL:-0.5}            # seconds between reads while idle
-FAST=${CL_FAST:-0.1}            # seconds between attempt-signal reads while armed
-STATE_EVERY=${CL_STATE_EVERY:-5} # while armed, re-read lock and door state every N fast ticks
-HOLD=${CL_HOLD:-1}              # seconds a request is held before it goes back to None
-SETTLE=${CL_SETTLE:-1.5}        # seconds after an attempt before deciding it was refused
-STEP=${CL_STEP:-0.25}           # seconds between reads while the trunk closes or the car locks
-CLOSE_MAX=${CL_CLOSE_MAX:-120}  # STEPs the trunk may take to shut (120 x 0.25 s = 30 s)
-START_MAX=${CL_START_MAX:-16}   # STEPs it may take to start moving (16 x 0.25 s = 4 s)
-STALL_MAX=${CL_STALL_MAX:-12}   # STEPs it may sit still once started (12 x 0.25 s = 3 s)
-LOCK_MAX=${CL_LOCK_MAX:-20}     # STEPs the car may take to report locked (5 s)
+POLL=${CL_POLL:-0.5}              # seconds per tick (Close Trunk on Lock ticks every 500 ms too)
+GONE=${CL_GONE:-10}               # ticks the key must be gone before a departure (5 s, as theirs)
+BACK=${CL_BACK:-10}               # ticks the key must be back to cancel the timer (5 s, as theirs)
+HOLD=${CL_HOLD:-1}                # seconds a request is held before it goes back to None
+STEP=${CL_STEP:-0.5}              # seconds between reads while following a close or a lock
+FOLLOW=${CL_FOLLOW:-40}           # STEPs a press gets to shut the frunk (40 x 0.5 s = 20 s)
+LOCK_MAX=${CL_LOCK_MAX:-10}       # STEPs the car gets to report locked (5 s)
+MAX_PRESSES=${CL_MAX_PRESSES:-2}  # presses per opening of the frunk
 LOG=${CL_LOG:-${CSDK_RUN:-/tmp}/events.log}
 
 # log LEVEL MESSAGE: CoilShift's log and the plain events.log (kept under ~64 KB).
@@ -118,6 +120,8 @@ frunk_open() { open_in "$1" 16 TrunkFront; }
 trunk_open() { open_in "$1" 32 TrunkRear; }
 side_open()  { open_in "$1" 15 DriverFront PassengerFront DriverRear PassengerRear; }
 
+is_true() { case "$1" in true|True|1) return 0 ;; esac; return 1; }
+
 # locked: print 1, 0, or nothing when VAPI_isLocked can't be read.
 locked() {
     case "$(dv VAPI_isLocked)" in
@@ -133,59 +137,44 @@ driving() {
     return 1
 }
 
-# The car locked: re-send the frunk release to an open frunk, and close an open trunk (a car
-# that does lock with it open). The frunk goes first: the touchscreen stops offering frunk
-# control once the alarm arms.
-on_lock() {
-    local doors sent='' d
-    if driving; then log info "locked in a driving gear: closures left alone"; return 0; fi
-    if ! doors=$(dv VAPI_doorState); then log warn "locked, but the door state is unreadable"; return 0; fi
-    if frunk_open "$doors" && put GUI_frontTrunkRequest Pressed; then sent="$sent GUI_frontTrunkRequest"; fi
-    if trunk_open "$doors" && put GUI_rearTrunkRequest Close; then sent="$sent GUI_rearTrunkRequest"; fi
-    if [ -z "$sent" ]; then
-        log info "locked (doors='$doors'): nothing to close"
-        return 0
+# walkaway_applies: the car's own rule for walk-away locks (VehicleLinkUtils::
+# enableWalkAwayLocks). GUI_locatedAtHomeHighPrecision reads <redacted> over D-Bus, so with
+# "exclude home" on, it never locks.
+walkaway_applies() {
+    local m
+    is_true "$(dv GUI_magicLockRequest)" || { log info "Walk-Away Door Lock is off"; return 1; }
+    for m in GUI_carWashMode GUI_showroomMode GUI_transportMode; do
+        if is_true "$(dv "$m")"; then log info "$m is on"; return 1; fi
+    done
+    if is_true "$(dv GUI_walkAwayLocksExcludeHome)"; then
+        case "$(dv GUI_locatedAtHomeHighPrecision)" in
+            false|False|0) ;;
+            *) log info "walk-away locks exclude home, and home can't be ruled out"; return 1 ;;
+        esac
     fi
-    log info "locked (doors='$doors'): sent$sent"
-    sleep "$HOLD"
-    for d in $sent; do put "$d" None; done
+    return 0
 }
 
-# close_trunk: send Close and follow the liftgate. Succeeds once the door state shows the trunk
-# shut; fails, after logging why, when it reverses, stops, never starts or takes too long.
-close_trunk() {
-    local i=0 moved=0 still=0 st doors
-    press GUI_rearTrunkRequest Close || return 1
-    while [ "$i" -lt "$CLOSE_MAX" ]; do
-        i=$((i + 1))
-        if doors=$(dv VAPI_doorState) && ! trunk_open "$doors"; then
-            log info "trunk shut (liftgate ${st:-?}, after ~$i steps)"
-            return 0
-        fi
-        st=$(dv VAPI_trunkLiftgateState) || st='?'
-        case "$st" in
-            Closing|LatchClosing|LatchEntry)
-                moved=1 still=0 ;;
-            Closed)
-                still=0 ;;   # the door state follows a moment later
-            BackOff|Opening|LatchOpening|LatchExit)
-                log warn "the trunk reversed while closing ($st): obstacle? not locking"
-                return 1 ;;
-            *)
-                if [ "$moved" = 1 ]; then
-                    still=$((still + 1))
-                    if [ "$still" -ge "$STALL_MAX" ]; then
-                        log warn "the trunk stopped while closing ($st): not locking"
-                        return 1
-                    fi
-                elif [ "$i" -ge "$START_MAX" ]; then
-                    log warn "the trunk did not start closing ($st): not locking"
-                    return 1
-                fi ;;
-        esac
-        sleep "$STEP"
+# close_frunk WHY: press the frunk release and follow it, up to MAX_PRESSES presses for this
+# opening of the frunk. Succeeds once the frunk shows shut.
+PRESSES=0
+close_frunk() {
+    local i doors
+    while [ "$PRESSES" -lt "$MAX_PRESSES" ]; do
+        PRESSES=$((PRESSES + 1))
+        log info "$1: sending the frunk open again (press $PRESSES)"
+        press GUI_frontTrunkRequest Pressed || return 1
+        i=0
+        while [ "$i" -lt "$FOLLOW" ]; do
+            i=$((i + 1))
+            if doors=$(dv VAPI_doorState) && ! frunk_open "$doors"; then
+                log info "frunk shut"
+                return 0
+            fi
+            sleep "$STEP"
+        done
     done
-    log warn "the trunk was not shut after the time limit (${st:-?}): not locking"
+    log warn "the frunk is still open after $MAX_PRESSES presses: given up (a stock frunk can't close)"
     return 1
 }
 
@@ -207,91 +196,110 @@ lock_car() {
     return 1
 }
 
-# on_attempt WHY: a lock attempt was seen while unlocked with the trunk open.
-on_attempt() {
+# The car locked with the frunk open.
+on_lock() {
     local doors
-    log info "lock attempt with the trunk open ($1)"
-    sleep "$SETTLE"
-    if [ "$(locked)" = 1 ]; then log info "the car locked after all"; return 0; fi
-    if driving; then log info "in a driving gear: trunk left alone"; return 0; fi
-    if ! doors=$(dv VAPI_doorState); then log warn "door state unreadable: trunk left alone"; return 0; fi
-    if side_open "$doors"; then log info "a door is open (doors='$doors'): trunk left alone"; return 0; fi
-    if ! trunk_open "$doors"; then log info "the trunk is already shut"; return 0; fi
-    log info "lock refused with the trunk open (doors='$doors'): closing the trunk"
-    close_trunk || return 0
+    if driving; then log info "locked in a driving gear: frunk left alone"; return 0; fi
+    if ! doors=$(dv VAPI_doorState); then log warn "locked, but the door state is unreadable"; return 0; fi
+    frunk_open "$doors" || return 0
+    if [ "$PRESSES" -ge "$MAX_PRESSES" ]; then log info "locked: this open frunk had its presses"; return 0; fi
+    close_frunk "locked (doors='$doors')"
+}
+
+# The key has been gone long enough while unlocked with the frunk open.
+on_departure() {
+    local doors
+    if driving; then log info "key gone in a driving gear: nothing"; return 0; fi
+    if is_true "$(dv VAPI_driverPresent)"; then log info "key gone, but someone is in the driver's seat: nothing"; return 0; fi
+    if is_true "$(dv GUI_carWashMode)"; then log info "key gone in car wash mode: nothing"; return 0; fi
+    if ! doors=$(dv VAPI_doorState); then log warn "key gone, but the door state is unreadable"; return 0; fi
+    if side_open "$doors"; then log info "key gone with a door open (doors='$doors'): nothing"; return 0; fi
+    frunk_open "$doors" || return 0
+    if [ "$PRESSES" -ge "$MAX_PRESSES" ]; then log info "key gone: this open frunk had its presses"; return 0; fi
+    close_frunk "key gone long enough (doors='$doors')" || return 0
+    if [ "$(locked)" = 1 ]; then log info "the car locked by itself"; return 0; fi
+    doors=$(dv VAPI_doorState) || return 0
+    if trunk_open "$doors" || side_open "$doors"; then
+        log info "frunk shut, but something else is open (doors='$doors'): not locking"
+        return 0
+    fi
+    walkaway_applies || { log info "frunk shut: not locking"; return 0; }
+    log info "frunk shut: locking"
     lock_car
 }
 
-# Lock-attempt values. Each is a pulse: only a change to one of these counts.
-is_true() { case "$1" in true|True|1) return 0 ;; esac; return 1; }
-is_lock_indication() { case "$1" in 1|3) return 0 ;; esac; return 1; }
-# LockRequestType: the *Lock values (4 drive-away, 9 walk-away, 12 touchscreen, 14 app,
-# 16 key card, 18 phone key), as names or numbers.
-is_lock_type() {
-    case "$1" in
-        *Unlock|*Promotion) return 1 ;;
-        *Lock|4|9|12|14|16|18) return 0 ;;
-    esac
-    return 1
+# departure_tick: one tick while unlocked with the frunk open.
+GONE_AT='' BACK_FOR=0 DEPARTED=''
+departure_tick() {
+    local key
+    key=$(dv VAPI_keyfobPresent) || return 0
+    if is_true "$key"; then
+        if [ -n "$GONE_AT" ] || [ -n "$DEPARTED" ]; then
+            BACK_FOR=$((BACK_FOR + 1))
+            if [ "$BACK_FOR" -ge "$BACK" ]; then
+                [ -n "$GONE_AT" ] && log info "key back: departure timer stopped"
+                GONE_AT='' DEPARTED='' BACK_FOR=0
+            fi
+        fi
+        return 0
+    fi
+    BACK_FOR=0
+    [ -z "$DEPARTED" ] || return 0
+    if [ -z "$GONE_AT" ]; then
+        GONE_AT=$TICK
+        log info "key gone with the frunk open: departure timer started"
+        return 0
+    fi
+    [ $((TICK - GONE_AT)) -ge "$GONE" ] || return 0
+    GONE_AT='' DEPARTED=1
+    on_departure
 }
 
-# sample: read the three pulse signals; set WHY when one shows a new lock attempt. Changes
-# are logged with the uptime, which measures the pulses.
-P_REJ='' P_IND='' P_TYP='' WHY=''
-sample() {
-    local rej ind typ
-    WHY=''
-    typ=$(dv VAPI_lockRequestType) || typ=''
-    rej=$(dv VAPI_lockRejected) || rej=''
-    ind=$(dv VAPI_lockIndication) || ind=''
-    if [ "$typ" != "$P_TYP" ]; then
-        log debug "VAPI_lockRequestType '$P_TYP' -> '$typ'"
-        is_lock_type "$typ" && WHY="VAPI_lockRequestType=$typ"
+# enabled: the package's own switch, the bool setting "enabled" (default on). CoilShift keeps
+# one file per setting in $CSDK_SETTINGS; no file means the default. A builtin read, no process,
+# so it is checked on every tick and a change takes effect within POLL seconds.
+enabled() {
+    local v=''
+    if [ -n "${CSDK_SETTINGS:-}" ] && [ -f "$CSDK_SETTINGS/enabled" ]; then
+        { read -r v < "$CSDK_SETTINGS/enabled"; } 2>/dev/null
     fi
-    if [ "$rej" != "$P_REJ" ]; then
-        log debug "VAPI_lockRejected '$P_REJ' -> '$rej'"
-        is_true "$rej" && WHY="${WHY:+$WHY, }VAPI_lockRejected=$rej"
-    fi
-    if [ "$ind" != "$P_IND" ]; then
-        log debug "VAPI_lockIndication '$P_IND' -> '$ind'"
-        is_lock_indication "$ind" && WHY="${WHY:+$WHY, }VAPI_lockIndication=$ind"
-    fi
-    P_REJ=$rej P_IND=$ind P_TYP=$typ
+    case "$v" in false|False|FALSE|0|off|no) return 1 ;; esac
+    return 0
 }
+
+# status STATE REASON: the line CoilShift shows under the package.
+status() { csdk_api PUT /status "{\"state\":\"$1\",\"reason\":$(csdk_json_string "$2")}" >/dev/null 2>&1 || true; }
 
 trap 'log info "stopped"; exit 0' TERM INT HUP
-csdk_api PUT /status '{"state":"ok","reason":"Watching for lock."}' >/dev/null 2>&1 || true
-log info "close-on-lock active"
+log info "close-frunk-on-lock active"
 
-was='' armed='' tick=0
+was='' TICK=0 on=''
 while :; do
-    if [ -z "$armed" ] || [ "$tick" -ge "$STATE_EVERY" ]; then
-        tick=0
-        now=$(locked)
-        if [ -n "$now" ]; then
-            [ "$was" = 0 ] && [ "$now" = 1 ] && on_lock
-            was=$now
-        fi
-        if [ "$now" = 0 ] && doors=$(dv VAPI_doorState) && trunk_open "$doors"; then
-            if [ -z "$armed" ]; then
-                armed=1
-                log info "armed: unlocked with the trunk open"
-                sample; WHY=''   # baseline: whatever shows now is not a new attempt
-            fi
-        elif [ -n "$armed" ]; then
-            armed=''
-            log info "disarmed"
+    TICK=$((TICK + 1))
+    if enabled; then cur=1; else cur=0; fi
+    if [ "$cur" != "$on" ]; then
+        on=$cur
+        if [ "$on" = 1 ]; then
+            status ok "Watching for lock and departure."
+            log info "switched on"
+        else
+            status ok "Switched off in the settings: does nothing."
+            log info "switched off"
+            PRESSES=0 GONE_AT='' BACK_FOR=0 DEPARTED=''
         fi
     fi
-    if [ -n "$armed" ]; then
-        tick=$((tick + 1))
-        sample
-        if [ -n "$WHY" ]; then
-            on_attempt "$WHY"
-            armed='' tick=0   # re-arm with a fresh baseline: our own lock never counts
-        fi
-        sleep "$FAST"
-    else
-        sleep "$POLL"
+    now=$(locked)
+    # The lock state is tracked while off too, so switching on never acts on an old lock.
+    if [ -n "$now" ]; then
+        [ "$on" = 1 ] && [ "$was" = 0 ] && [ "$now" = 1 ] && on_lock
+        was=$now
     fi
+    if [ "$on" = 1 ] && doors=$(dv VAPI_doorState); then
+        if frunk_open "$doors"; then
+            [ "$now" = 0 ] && departure_tick
+        else
+            PRESSES=0 GONE_AT='' BACK_FOR=0 DEPARTED=''   # the frunk is shut: a new opening starts fresh
+        fi
+    fi
+    sleep "$POLL"
 done

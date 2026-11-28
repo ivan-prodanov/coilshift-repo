@@ -1,12 +1,22 @@
 {
   "schema": 1,
   "id": "io.github.ivan-prodanov.close-on-lock",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "sdk": ">=1.0 <2",
-  "title": "Close frunk & trunk on lock",
-  "summary": "When the car locks (not in R/N/D), an open frunk gets the open command again: that closes an aftermarket power frunk, a stock one ignores it. A lock refused because the trunk is open closes the trunk, then locks. Uses the touchscreen's own requests; polls lock state.",
+  "title": "Close frunk on lock",
+  "summary": "The frunk partner of CoilShift's Close Trunk on Lock: when the car locks, or the key walks away from the unlocked car in Park, an open frunk gets the open command again, closing an aftermarket power frunk; then it locks if walk-away lock applies.",
   "capabilities": [
     "service"
+  ],
+  "settings": [
+    {
+      "id": "enabled",
+      "type": "bool",
+      "title": "Close the frunk",
+      "summary": "On: an open frunk closes when the car locks, or when the key walks away from the unlocked car in Park, and the car then locks. Needs an aftermarket power frunk. Off: nothing happens. For the trunk, turn on Close Trunk on Lock in the car's Locks settings.",
+      "group": "Frunk",
+      "default": true
+    }
   ],
   "hooks": {
     "apply": [
