@@ -3,60 +3,84 @@
 #
 # Frunk (on lock): when the car locks, unless it is in a driving gear, an open frunk gets the
 #   touchscreen's "open frunk" again (GUI_frontTrunkRequest=Pressed). An aftermarket power
-#   frunk takes a second release as "close". A stock frunk is already open, so nothing happens.
-#   The car locks with the frunk open, so the lock itself is the trigger. Car-verified 1.0.1.
-#   A car that does lock with the trunk open also gets the trunk closed here.
+#   frunk takes a second release as "close"; a stock frunk is already open, so nothing happens.
+#   The car locks with the frunk open, so the lock is the trigger. Car-verified on 1.0.1.
+#   A car that does lock with the trunk open gets the trunk closed here too.
 #
-# Trunk (on a refused lock): the car refuses to lock while the trunk is open (car-verified on
-#   1.0.1), so there is no lock to react to. While the car is unlocked and the trunk is open,
-#   the service also watches for a lock attempt, through any of: the touchscreen's lock request
-#   (GUI_lockRequest), the security controller's refusal flag (VAPI_lockRejected), its lock
-#   indication (VAPI_lockIndication, 1 or 3) and the source of its last lock request
-#   (VAPI_lockRequestType). If the car is still unlocked a moment later, the side doors are
-#   shut and it is not in R, N or D: close the trunk (GUI_rearTrunkRequest=Close, the
-#   touchscreen popup's close-only request), wait for it to latch, then lock the car
-#   (GUI_lockRequest=Lock, the touchscreen's lock button). One try per attempt. Which signal
-#   fired goes in the log. Which of them this car actually sends is not confirmed yet.
+# Trunk (on a refused lock): the car refuses to lock while the trunk is open (car-verified), so
+#   there is no lock to react to. While the car is unlocked with the trunk open, the service
+#   watches the security controller's lock-attempt signals: VAPI_lockRequestType (a ...Lock
+#   source), VAPI_lockRejected (true) and VAPI_lockIndication (1 or 3). They are short pulses
+#   that read None / <invalid> between events (car-checked on 1.0.2, which polled every ~0.8 s
+#   through the touchscreen and missed one attempt in two), so they are sampled every FAST
+#   seconds from the vehicle process. If the car is still unlocked a moment after an attempt, a
+#   side door is not open and it is not in R, N or D:
+#     1. GUI_rearTrunkRequest=Close (the touchscreen trunk popup's close-only request).
+#     2. Follow the liftgate (VAPI_trunkLiftgateState) until VAPI_doorState shows it shut.
+#        Reversing (BackOff, Opening: an obstacle), stopping, never starting or taking longer
+#        than CLOSE_MAX seconds ends it there: no retry, no lock.
+#     3. GUI_lockRequest=Lock (the touchscreen's lock button), then check that it locked.
+#   One go per attempt.
 #
-# Each request goes back to None a second later, so the next one is a fresh press.
-# The requests go to the touchscreen process (com.tesla.CenterDisplay). It owns the GUI_
-# requests and hands them to the vehicle process that puts them on the CAN bus, exactly like a
-# tap. The SDK's PUT /v1/dv is not used: it skips a value the car already shows and keeps a
-# ledger entry, which is wrong for a press. The car API sends no lock event and none of these
-# values has a D-Bus change signal, so they are polled.
+# Reads go to the vehicle process (com.tesla.VehicleService): it decodes these values from CAN
+# and answers in ~7 ms; the touchscreen process takes ~66 ms per read (car-measured). Writes go
+# to the touchscreen process (com.tesla.CenterDisplay): it owns the GUI_ requests and hands them
+# to the vehicle process for the CAN bus, exactly like a tap (car-verified for the trunk Close
+# and the frunk). Each request goes back to None a second later, so the next one is a fresh
+# press. The SDK's PUT /v1/dv is not used: it skips a value the car already shows and keeps a
+# ledger entry. The car API has no lock event and these values have no D-Bus change signal.
+#
+# VAPI_doorState reads as names, and as an EMPTY string when every closure is shut
+# (car-checked). 1.0.2 took that empty value for "unreadable" and never locked.
+#
+# Besides CoilShift's own (sealed) log, every event goes to $CSDK_RUN/events.log in plain text
+# with the uptime, so a car test can be read over SSH.
 set -u
 : "${CSDK_PACKAGE_DIR:?}"
 . "$CSDK_PACKAGE_DIR/lib/csdk.sh"
 
 GDBUS=${CL_GDBUS:-/usr/bin/gdbus}
-POLL=${CL_POLL:-0.5}              # seconds between reads
-HOLD=${CL_HOLD:-1}                # seconds a request is held before it goes back to None
-SETTLE=${CL_SETTLE:-1.5}          # seconds after a lock attempt before deciding it was refused
-CLOSE_TICKS=${CL_CLOSE_TICKS:-40} # POLLs to wait for the trunk to latch (40 x 0.5 s = 20 s)
+RSVC=${CL_RSVC:-com.tesla.VehicleService}   # reads
+WSVC=${CL_WSVC:-com.tesla.CenterDisplay}    # writes
+POLL=${CL_POLL:-0.5}            # seconds between reads while idle
+FAST=${CL_FAST:-0.1}            # seconds between attempt-signal reads while armed
+STATE_EVERY=${CL_STATE_EVERY:-5} # while armed, re-read lock and door state every N fast ticks
+HOLD=${CL_HOLD:-1}              # seconds a request is held before it goes back to None
+SETTLE=${CL_SETTLE:-1.5}        # seconds after an attempt before deciding it was refused
+STEP=${CL_STEP:-0.25}           # seconds between reads while the trunk closes or the car locks
+CLOSE_MAX=${CL_CLOSE_MAX:-120}  # STEPs the trunk may take to shut (120 x 0.25 s = 30 s)
+START_MAX=${CL_START_MAX:-16}   # STEPs it may take to start moving (16 x 0.25 s = 4 s)
+STALL_MAX=${CL_STALL_MAX:-12}   # STEPs it may sit still once started (12 x 0.25 s = 3 s)
+LOCK_MAX=${CL_LOCK_MAX:-20}     # STEPs the car may take to report locked (5 s)
+LOG=${CL_LOG:-${CSDK_RUN:-/tmp}/events.log}
 
-log() { csdk_log "$1" "$2" 2>/dev/null || true; }
-
-# ldv METHOD NAME [VALUE]: one call on the touchscreen process's LocalDataValue interface,
-# what /usr/local/bin/get-local-dv and set-local-dv do, without their extra bash. The timeout
-# keeps a restarting touchscreen from holding the loop for gdbus's default 25 s.
-ldv() {
-    "$GDBUS" call --system --timeout 5 --dest com.tesla.CenterDisplay \
-        --object-path /LocalDataValue --method "com.tesla.LocalDataValue.$1" "$2" ${3+"$3"} 2>/dev/null
+# log LEVEL MESSAGE: CoilShift's log and the plain events.log (kept under ~64 KB).
+log() {
+    local up _
+    csdk_log "$1" "$2" 2>/dev/null || true
+    { read -r up _ < "${CL_UPTIME:-/proc/uptime}"; } 2>/dev/null || up=?
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
+        mv -f "$LOG" "$LOG.1" 2>/dev/null
+    fi
+    printf '%s %s %s\n' "$up" "$1" "$2" >> "$LOG" 2>/dev/null || true
 }
 
-# dv NAME: print the value of a valid DataValue. The car answers "(true, 'value')", or
-# "(false, '')" when the value is invalid. Fails when invalid or unreadable.
+# dv NAME: print the value of a valid DataValue from the vehicle process. The car answers
+# "(true, 'value')", or "(false, '')" when the value is invalid. Fails when invalid or
+# unreadable. A valid value may be empty (VAPI_doorState with everything shut).
 dv() {
     local out
-    out=$(ldv DataGetValueRequest "$1") || return 1
+    out=$("$GDBUS" call --system --timeout 5 --dest "$RSVC" --object-path /LocalDataValue \
+        --method com.tesla.LocalDataValue.DataGetValueRequest "$1" 2>/dev/null) || return 1
     case "$out" in "(true, "*) ;; *) return 1 ;; esac
     out=${out#(true, }; out=${out%)}; out=${out#\'}; out=${out%\'}
     printf '%s\n' "$out"
 }
 
-# put NAME VALUE: set a DataValue. The car answers "(true,)" when it took it.
+# put NAME VALUE: set a request in the touchscreen process. The car answers "(true,)".
 put() {
-    case "$(ldv DataSetValueRequest "$1" "<'$2'>")" in
+    case "$("$GDBUS" call --system --timeout 5 --dest "$WSVC" --object-path /LocalDataValue \
+        --method com.tesla.LocalDataValue.DataSetValueRequest "$1" "<'$2'>" 2>/dev/null)" in
         "(true,)") return 0 ;;
         *) log warn "the car did not take $1=$2"; return 1 ;;
     esac
@@ -72,8 +96,8 @@ press() {
 
 # open_in DOORS BITS NAMES...: whether VAPI_doorState shows any of these closures open
 # (DoorType: 1 DriverFront, 2 PassengerFront, 4 DriverRear, 8 PassengerRear, 16 TrunkFront,
-# 32 TrunkRear). It may read as the bitmask, decimal or hex, or as DoorType names; all are
-# handled. Arithmetic only ever sees digits.
+# 32 TrunkRear). It reads as DoorType names (empty when all are shut); a decimal or hex bitmask
+# is handled too. Arithmetic only ever sees digits.
 open_in() {
     local doors=$1 bits=$2 hex n
     shift 2
@@ -110,8 +134,8 @@ driving() {
 }
 
 # The car locked: re-send the frunk release to an open frunk, and close an open trunk (a car
-# that does lock with the trunk open). The frunk goes first: the touchscreen stops offering
-# frunk control once the alarm arms.
+# that does lock with it open). The frunk goes first: the touchscreen stops offering frunk
+# control once the alarm arms.
 on_lock() {
     local doors sent='' d
     if driving; then log info "locked in a driving gear: closures left alone"; return 0; fi
@@ -119,49 +143,90 @@ on_lock() {
     if frunk_open "$doors" && put GUI_frontTrunkRequest Pressed; then sent="$sent GUI_frontTrunkRequest"; fi
     if trunk_open "$doors" && put GUI_rearTrunkRequest Close; then sent="$sent GUI_rearTrunkRequest"; fi
     if [ -z "$sent" ]; then
-        log info "locked (doors=$doors): nothing to close"
+        log info "locked (doors='$doors'): nothing to close"
         return 0
     fi
-    log info "locked (doors=$doors): sent$sent"
+    log info "locked (doors='$doors'): sent$sent"
     sleep "$HOLD"
     for d in $sent; do put "$d" None; done
 }
 
-# A lock attempt was seen while unlocked with the trunk open: if it was refused, close the
-# trunk and then lock.
+# close_trunk: send Close and follow the liftgate. Succeeds once the door state shows the trunk
+# shut; fails, after logging why, when it reverses, stops, never starts or takes too long.
+close_trunk() {
+    local i=0 moved=0 still=0 st doors
+    press GUI_rearTrunkRequest Close || return 1
+    while [ "$i" -lt "$CLOSE_MAX" ]; do
+        i=$((i + 1))
+        if doors=$(dv VAPI_doorState) && ! trunk_open "$doors"; then
+            log info "trunk shut (liftgate ${st:-?}, after ~$i steps)"
+            return 0
+        fi
+        st=$(dv VAPI_trunkLiftgateState) || st='?'
+        case "$st" in
+            Closing|LatchClosing|LatchEntry)
+                moved=1 still=0 ;;
+            Closed)
+                still=0 ;;   # the door state follows a moment later
+            BackOff|Opening|LatchOpening|LatchExit)
+                log warn "the trunk reversed while closing ($st): obstacle? not locking"
+                return 1 ;;
+            *)
+                if [ "$moved" = 1 ]; then
+                    still=$((still + 1))
+                    if [ "$still" -ge "$STALL_MAX" ]; then
+                        log warn "the trunk stopped while closing ($st): not locking"
+                        return 1
+                    fi
+                elif [ "$i" -ge "$START_MAX" ]; then
+                    log warn "the trunk did not start closing ($st): not locking"
+                    return 1
+                fi ;;
+        esac
+        sleep "$STEP"
+    done
+    log warn "the trunk was not shut after the time limit (${st:-?}): not locking"
+    return 1
+}
+
+# lock_car: send the touchscreen's lock and check that the car locked.
+lock_car() {
+    local i=0
+    put GUI_lockRequest Lock || return 1
+    while [ "$i" -lt "$LOCK_MAX" ]; do
+        i=$((i + 1))
+        if [ "$(locked)" = 1 ]; then
+            log info "locked"
+            put GUI_lockRequest None
+            return 0
+        fi
+        sleep "$STEP"
+    done
+    put GUI_lockRequest None
+    log warn "sent the lock, but the car did not report locked"
+    return 1
+}
+
+# on_attempt WHY: a lock attempt was seen while unlocked with the trunk open.
 on_attempt() {
-    local doors i
+    local doors
     log info "lock attempt with the trunk open ($1)"
     sleep "$SETTLE"
     if [ "$(locked)" = 1 ]; then log info "the car locked after all"; return 0; fi
     if driving; then log info "in a driving gear: trunk left alone"; return 0; fi
     if ! doors=$(dv VAPI_doorState); then log warn "door state unreadable: trunk left alone"; return 0; fi
-    if side_open "$doors"; then log info "a door is open (doors=$doors): trunk left alone"; return 0; fi
-    if ! trunk_open "$doors"; then log info "the trunk is already shut (doors=$doors)"; return 0; fi
-    log info "lock refused with the trunk open (doors=$doors): closing the trunk"
-    press GUI_rearTrunkRequest Close || return 0
-    i=0
-    while doors=$(dv VAPI_doorState) && trunk_open "$doors"; do
-        i=$((i + 1))
-        if [ "$i" -ge "$CLOSE_TICKS" ]; then
-            log warn "the trunk did not close (doors=$doors): not locking"
-            return 0
-        fi
-        sleep "$POLL"
-    done
-    if [ -z "${doors:-}" ]; then
-        log warn "door state unreadable while closing: not locking"
-        return 0
-    fi
-    log info "trunk shut (doors=$doors): locking"
-    press GUI_lockRequest Lock
+    if side_open "$doors"; then log info "a door is open (doors='$doors'): trunk left alone"; return 0; fi
+    if ! trunk_open "$doors"; then log info "the trunk is already shut"; return 0; fi
+    log info "lock refused with the trunk open (doors='$doors'): closing the trunk"
+    close_trunk || return 0
+    lock_car
 }
 
+# Lock-attempt values. Each is a pulse: only a change to one of these counts.
 is_true() { case "$1" in true|True|1) return 0 ;; esac; return 1; }
-is_lock_request() { case "$1" in Lock|RemoteLock|1|4) return 0 ;; esac; return 1; }
 is_lock_indication() { case "$1" in 1|3) return 0 ;; esac; return 1; }
 # LockRequestType: the *Lock values (4 drive-away, 9 walk-away, 12 touchscreen, 14 app,
-# 16 key card, 18 phone key), as numbers or names.
+# 16 key card, 18 phone key), as names or numbers.
 is_lock_type() {
     case "$1" in
         *Unlock|*Promotion) return 1 ;;
@@ -170,46 +235,63 @@ is_lock_type() {
     return 1
 }
 
-# watch_attempt: read the four attempt signals and compare them with the last read; set WHY
-# when one shows a new lock attempt. The first read after arming only sets the baseline.
-A_ON='' A_REQ='' A_REJ='' A_IND='' A_TYP='' WHY=''
-watch_attempt() {
-    local req rej ind typ
+# sample: read the three pulse signals; set WHY when one shows a new lock attempt. Changes
+# are logged with the uptime, which measures the pulses.
+P_REJ='' P_IND='' P_TYP='' WHY=''
+sample() {
+    local rej ind typ
     WHY=''
-    req=$(dv GUI_lockRequest) || req=''
+    typ=$(dv VAPI_lockRequestType) || typ=''
     rej=$(dv VAPI_lockRejected) || rej=''
     ind=$(dv VAPI_lockIndication) || ind=''
-    typ=$(dv VAPI_lockRequestType) || typ=''
-    if [ -n "$A_ON" ]; then
-        if [ "$req" != "$A_REQ" ] && is_lock_request "$req"; then WHY="GUI_lockRequest=$req"; fi
-        if [ "$rej" != "$A_REJ" ] && is_true "$rej"; then WHY="${WHY:+$WHY, }VAPI_lockRejected=$rej"; fi
-        if [ "$ind" != "$A_IND" ] && is_lock_indication "$ind"; then WHY="${WHY:+$WHY, }VAPI_lockIndication=$ind"; fi
-        if [ "$typ" != "$A_TYP" ] && is_lock_type "$typ"; then WHY="${WHY:+$WHY, }VAPI_lockRequestType=$typ"; fi
+    if [ "$typ" != "$P_TYP" ]; then
+        log debug "VAPI_lockRequestType '$P_TYP' -> '$typ'"
+        is_lock_type "$typ" && WHY="VAPI_lockRequestType=$typ"
     fi
-    A_ON=1 A_REQ=$req A_REJ=$rej A_IND=$ind A_TYP=$typ
+    if [ "$rej" != "$P_REJ" ]; then
+        log debug "VAPI_lockRejected '$P_REJ' -> '$rej'"
+        is_true "$rej" && WHY="${WHY:+$WHY, }VAPI_lockRejected=$rej"
+    fi
+    if [ "$ind" != "$P_IND" ]; then
+        log debug "VAPI_lockIndication '$P_IND' -> '$ind'"
+        is_lock_indication "$ind" && WHY="${WHY:+$WHY, }VAPI_lockIndication=$ind"
+    fi
+    P_REJ=$rej P_IND=$ind P_TYP=$typ
 }
 
 trap 'log info "stopped"; exit 0' TERM INT HUP
 csdk_api PUT /status '{"state":"ok","reason":"Watching for lock."}' >/dev/null 2>&1 || true
 log info "close-on-lock active"
 
-was=''
+was='' armed='' tick=0
 while :; do
-    now=$(locked)
-    if [ -n "$now" ]; then
-        [ "$was" = 0 ] && [ "$now" = 1 ] && on_lock
-        was=$now
+    if [ -z "$armed" ] || [ "$tick" -ge "$STATE_EVERY" ]; then
+        tick=0
+        now=$(locked)
+        if [ -n "$now" ]; then
+            [ "$was" = 0 ] && [ "$now" = 1 ] && on_lock
+            was=$now
+        fi
+        if [ "$now" = 0 ] && doors=$(dv VAPI_doorState) && trunk_open "$doors"; then
+            if [ -z "$armed" ]; then
+                armed=1
+                log info "armed: unlocked with the trunk open"
+                sample; WHY=''   # baseline: whatever shows now is not a new attempt
+            fi
+        elif [ -n "$armed" ]; then
+            armed=''
+            log info "disarmed"
+        fi
     fi
-    # Armed only while unlocked with the trunk open, so the four extra reads cost nothing the
-    # rest of the time.
-    if [ "$now" = 0 ] && doors=$(dv VAPI_doorState) && trunk_open "$doors"; then
-        watch_attempt
+    if [ -n "$armed" ]; then
+        tick=$((tick + 1))
+        sample
         if [ -n "$WHY" ]; then
             on_attempt "$WHY"
-            A_ON=''   # our own lock request must not count: start a fresh baseline
+            armed='' tick=0   # re-arm with a fresh baseline: our own lock never counts
         fi
+        sleep "$FAST"
     else
-        A_ON=''
+        sleep "$POLL"
     fi
-    sleep "$POLL"
 done
