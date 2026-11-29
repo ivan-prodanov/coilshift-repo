@@ -365,6 +365,7 @@ def main():
         open(path, "wb").write(patched)
         elf = Elf(patched)
         caps = {"esm": capture_esm(elf)}
+        sys.dont_write_bytecode = True  # no __pycache__ (it embeds local paths) for import gen
         sys.path.insert(0, HERE)
         host_va, entries, strings = check_blob(elf, path, rules, caps)
         check_menu(elf, path, host_va, entries, strings)

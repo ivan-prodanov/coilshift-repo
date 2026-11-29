@@ -7,3 +7,6 @@ site/
 tools/bin/
 *.csp
 .DS_Store
+# Python bytecode embeds local paths; never commit it
+__pycache__/
+*.pyc

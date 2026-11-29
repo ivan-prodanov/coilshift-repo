@@ -1,0 +1,14 @@
+{
+    "schema": 1,
+    "id": "io.github.ivan-prodanov.quick-sounds",
+    "version": "1.0.0",
+    "sdk": ">=1.0 <2",
+    "title": "Quick Sounds",
+    "summary": "Adds a speaker button to the top bar. Tap it for a list of the sounds in your USB stick's Boombox folder; tap one to play it once on the outside speaker, in any gear. Your horn and Boombox settings are not changed. Shows after the next touchscreen restart.",
+    "capabilities": [
+        "byte_rules:browser-ui"
+    ],
+    "byte_rules": [
+        "rules/quick_sounds.json"
+    ]
+}
