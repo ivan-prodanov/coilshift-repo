@@ -47,6 +47,53 @@ ALLOWED = {
     "plt:_ZNK9QFileInfo16completeBaseNameEv",
     "plt:_ZN10ButtonView8setLabelERK7QString",
     "plt:_ZN11DisplayView8setStyleERK7QString",
+    # Task 3: a tap arms the pending sound and starts Tesla's preview; the preview start plays it
+    "plt:_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
+    "plt:_ZN22ExternalSpeakerManager11stopPreviewEv",
+    "plt:_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+    "plt:_ZN14DisclosureView7dismissEv",
+    "plt:_ZNK7QObject8propertyEPKc",
+    "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
+    "plt:_ZN8QVariantC1Ei",
+    "plt:_ZN8QVariantD2Ev",
+    "plt:_ZNK8QVariant5toIntEPb",
+    "plt:_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
+    "plt:_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
+    "plt:_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
+    "plt:_ZN22ExternalSpeakerManager18idForExternalSoundEPK13ExternalSound",
+    "plt:_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb",
+    "got:GUI_externalSpeakerMediaActive",  # runtime "outside media playing" flag Tesla sets on every play
+    "plt:_ZNK13ExternalSound17getCurrentSoundIDEv",
+    "plt:_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
+    "plt:_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",  # stock preview
+}
+
+# Owner ruling 2026-11-29 ("Leave horn path alone"): everything a honk runs stays Tesla's bytes.
+HONK_PATH = [
+    "_ZN11ESHornSound5enterEv",
+    "_ZN22ExternalSpeakerManager8playHornEv",
+    "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",
+    "_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
+    "_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
+    "_ZN22ExternalSpeakerManager20tryPlayCurrentSourceEv",
+    "_ZNK23ExternalSoundCollection13getSavedSoundEv",
+    "_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
+    "_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
+]
+PREVIEW_ENTER = "_ZN14ESPreviewSound5enterEv"
+ROW_SLOTS = [  # row i's tapped() -> slot i, whose first bytes become `mov esi,i; jmp qs+play`
+    "_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv",
+    "_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv",
+    "_ZN19TcpdumpDropDownMenu29startStopVariableTouchCaptureEv",
+    "_ZN19TcpdumpDropDownMenu17togglePerfReadoutEv",
+    "_ZN19TcpdumpDropDownMenu17frameMeterTopLeftEv",
+]
+# The only memory the blob writes outside its own stack frame (AT&T operands):
+STORES_ALLOWED = {
+    "(%rdi)",                 # lock dec of a QString's reference count
+    "0x968(%rbx,%r12,8)",     # menu_init: the menu's row pointers
+    "0xb0(%rbx)",             # preview_play: the manager's playing-sound id, as tryPlayCurrentSource sets it
+    "0xa8(%rbx)",             # preview_play: the manager's "waiting for media confirmation" flag, likewise
 }
 
 STATUSBAR_CTOR = "_ZN9StatusBarC2EP11DisplayView"
@@ -99,7 +146,8 @@ class Elf:
         self.got = {a: n for a, (t, n) in got_name.items() if t == 6}
         # .plt stubs are 16 bytes, `mov r11d,idx; jmp *[rip+slot]` (or a bare `jmp *[rip+slot]`);
         # .plt.got stubs are 8 bytes, `jmp *[rip+slot]; xchg ax,ax`, through a GLOB_DAT slot.
-        self.plt = {}
+        self.plt = {}      # .plt stub -> name (what csdk's plt: means)
+        self.pltgot = {}   # .plt.got stub -> name (csdk does not count these)
         for sec, stride, want in ((".plt", 16, 7), (".plt.got", 8, 6)):
             s = self.sec.get(sec)
             for stub in range(s[3], s[3] + s[5], stride) if s else ():
@@ -109,7 +157,7 @@ class Elf:
                     continue
                 slot = stub + at + 6 + struct.unpack_from("<i", b, at + 2)[0]
                 if got_name.get(slot, (0,))[0] == want:
-                    self.plt[stub] = got_name[slot][1]
+                    (self.plt if sec == ".plt" else self.pltgot)[stub] = got_name[slot][1]
         self.plt_of = {}
         for a, n in self.plt.items():
             self.plt_of.setdefault(n, a)
@@ -172,6 +220,8 @@ def capture_esm(elf):
 def name_of(elf, va, caps):
     if va in elf.plt:
         return "plt:" + elf.plt[va]
+    if va in elf.pltgot:
+        return "pltgot:" + elf.pltgot[va]
     if va in elf.got:
         return "got:" + elf.got[va]
     for k, v in caps.items():
@@ -215,11 +265,45 @@ def check_blob(elf, path, rules, caps):
         check(host_va + off in starts, f"entry {name} (+{off:#x}) starts an instruction")
     internal_calls = {branch_target(o) for _, mn, o, _ in insns
                       if mn.startswith("call") and host_va <= (branch_target(o) or -1) < code_end}
-    for name in ("menu_init", "menu_refresh"):
+    for _, mn, ops, _ in insns:
+        dest = ops.split(",")[-1].strip() if "," in ops else (ops if mn.startswith(("inc", "dec")) else "")
+        if "(" in dest and not mn.startswith(("call", "j", "cmp", "test", "push", "lea", "nop")) \
+                and "%rsp" not in dest and "%rip" not in dest:
+            check(dest in STORES_ALLOWED, f"blob writes memory only where the design says: {mn} {ops}")
+    for name in ("menu_init", "menu_refresh", "play", "preview_play"):
         check(name in entries, f"entry {name} exists")
     check(host_va + entries.get("menu_refresh", -1) in internal_calls, "update refreshes the dropdown rows (calls menu_refresh)")
     data = bytes.fromhex(blob["hex"])[code_end - host_va:]
     return host_va, entries, [x.decode() for x in data.split(b"\0") if x]
+
+
+def check_play(elf, orig, path, host_va, entries, strings):
+    for sym in HONK_PATH:
+        va, size = elf.by_name[sym]
+        check(elf.read(va, size) == orig.read(va, size), f"honk path unchanged: {sym}")
+    va, size = elf.by_name[PREVIEW_ENTER]
+    psc = elf.plt_of["_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni"]
+    calls = [branch_target(o) for _, mn, o, _ in disasm(path, va, va + size) if mn.startswith("call")]
+    check(psc not in calls and host_va + entries.get("preview_play", -1) in calls,
+          "hook: ESPreviewSound::enter calls the blob's preview_play instead of playSoundCollection")
+    orig_calls = [branch_target(o) for _, mn, o, _ in disasm_bytes(orig, va, size) if mn.startswith("call")]
+    check(orig_calls.count(psc) == 1, "hook: stock ESPreviewSound::enter had exactly one playSoundCollection call")
+    for i, sym in enumerate(ROW_SLOTS):
+        va, _ = elf.by_name[sym]
+        first = disasm(path, va, va + 10)
+        ok = (len(first) >= 2 and first[0][1] == "movl" and first[0][2] == f"${i:#x}, %esi"
+              and first[1][1] == "jmp" and branch_target(first[1][2]) == host_va + entries.get("play", -1))
+        check(ok, f"row {i}: {sym} starts with mov ${i},%esi; jmp play")
+    for want in ["2tapped(ControlBase*)", "Horn", "qsPendingUsbSound"] + \
+            ["1" + re.sub(r"^_ZN19TcpdumpDropDownMenu\d+", "", s)[:-2] + "()" for s in ROW_SLOTS]:
+        check(want in strings, f"the blob carries the string {want!r}")
+
+
+def disasm_bytes(elf, va, size):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "orig.so")
+        open(path, "wb").write(elf.data)
+        return disasm(path, va, va + size)
 
 
 def check_menu(elf, path, host_va, entries, strings):
@@ -284,6 +368,7 @@ def main():
         sys.path.insert(0, HERE)
         host_va, entries, strings = check_blob(elf, path, rules, caps)
         check_menu(elf, path, host_va, entries, strings)
+        check_play(elf, Elf(open(lib, "rb").read()), path, host_va, entries, strings)
         check_statusbar(elf, path)
     if failures:
         sys.exit(f"{len(failures)} check(s) failed")

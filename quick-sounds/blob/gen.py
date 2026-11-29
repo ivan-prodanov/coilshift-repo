@@ -42,10 +42,38 @@ PLT = {
     "_ZNK9QFileInfo16completeBaseNameEv",
     "_ZN10ButtonView8setLabelERK7QString",
     "_ZN11DisplayView8setStyleERK7QString",
+    "_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
+    "_ZN22ExternalSpeakerManager11stopPreviewEv",
+    "_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+    "_ZN14DisclosureView7dismissEv",
+    "_ZNK7QObject8propertyEPKc",
+    "_ZN7QObject11setPropertyEPKcRK8QVariant",
+    "_ZN8QVariantC1Ei",
+    "_ZN8QVariantD2Ev",
+    "_ZNK8QVariant5toIntEPb",
+    "_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
+    "_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
+    "_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
+    "_ZN22ExternalSpeakerManager18idForExternalSoundEPK13ExternalSound",
+    "_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb",
+    "_ZNK13ExternalSound17getCurrentSoundIDEv",
+    "_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
+    "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",
 }
-GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView"}  # typeinfo, for the stock-style __dynamic_cast
+GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView",  # typeinfo, for the stock-style __dynamic_cast
+       "GUI_externalSpeakerMediaActive"}           # set on every play, as tryPlayCurrentSource does
 CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
-ENTRIES = ("update", "menu_init", "menu_refresh")
+ENTRIES = ("update", "menu_init", "menu_refresh", "play", "preview_play")
+PREVIEW_ENTER = "_ZN14ESPreviewSound5enterEv"
+PLAY_SOUND_COLLECTION = "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni"
+# Row i's slot: its first bytes (a find, symbol-scoped) become `mov esi, i; jmp play` (10 bytes).
+ROW_SLOTS = [
+    ("_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv", "534889fbe8????????4889c7"),
+    ("_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv", "41554154beffffffff55"),
+    ("_ZN19TcpdumpDropDownMenu29startStopVariableTouchCaptureEv", "415455534883ec204c8b"),
+    ("_ZN19TcpdumpDropDownMenu17togglePerfReadoutEv", "41574156415541545553"),
+    ("_ZN19TcpdumpDropDownMenu17frameMeterTopLeftEv", "534889fbe8????????4889c7"),
+]
 MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"
 MENU_INIT_PROLOGUE = "41564155beffffffff"  # push r14; push r13; mov esi,-1
 
@@ -122,7 +150,8 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT],
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, PREVIEW_ENTER]
+                            + [sym for sym, _ in ROW_SLOTS],
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
              "scope": {"symbol": ESM_INSTANCE},
@@ -139,6 +168,14 @@ def rule_set():
             {"name": "the dropdown's layout goes through the blob (TcpdumpDropDownMenu::initUIMLLayout -> menu_init): debug buttons hidden, sound rows kept",
              "scope": {"symbol": MENU_INIT, "match": "start"}, "patched": "refuse",
              "forms": [{"find": MENU_INIT_PROLOGUE, "span": [0, 5], "replace": "e9{rel:blob:qs+menu_init}"}]},
+            *({"name": f"row {i}: its slot {sym} -> mov esi,{i}; jmp play",
+               "scope": {"symbol": sym, "match": "start"}, "patched": "refuse",
+               "forms": [{"find": find, "span": [0, 10], "replace": f"be{i:02x}000000 e9{{rel:blob:qs+play}}"}]}
+              for i, (sym, find) in enumerate(ROW_SLOTS)),
+            {"name": "preview start goes through the blob (ESPreviewSound::enter: playSoundCollection -> preview_play), which plays a tapped USB sound once and otherwise tail-jumps to the stock playSoundCollection; the honk path (ESHornSound::enter -> playHorn) is untouched",
+             "scope": {"symbol": PREVIEW_ENTER}, "patched": "refuse",
+             "forms": [{"find": f"baffffffff 488bb048010000 4889ef e8{plt(PLAY_SOUND_COLLECTION)}",
+                        "span": [15, 20], "replace": "e8{rel:blob:qs+preview_play}"}]},
         ],
         "blobs": [blob()],
     }
