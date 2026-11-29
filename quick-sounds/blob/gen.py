@@ -27,6 +27,7 @@ RUNTIMEENV = "_ZN10RuntimeEnv8instanceEv"
 NEW = "_Znwm"
 SYSLOAD_CTOR = "_ZN23SystemLoadStatusBarItemC1EP11DisplayView"
 ADD_ITEM = "_ZN13StatusBarView13addStatusItemEP13StatusBarItem"
+TCPDUMP_CTOR = "_ZN20TcpdumpStatusBarItemC1EP11DisplayView17DropDownMenuStyle"
 
 # The only outside functions the blob may call, each through its PLT stub.
 PLT = {
@@ -167,6 +168,9 @@ def rule_set():
             {"name": "create the Tcpdump status item on every car (StatusBar ctor: RuntimeEnv::instance()+9 test, je -> nop nop)",
              "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
              "forms": [{"find": f"e8{plt(RUNTIMEENV)} 80780900 74??", "span": [9, 11], "replace": "9090"}]},
+            {"name": "the speaker item's dropdown opens like the profile menu: its DropDownMenuStyle is rightHandDrive() as for the lock and profile items, not rightHandDrive() ^ 1 (xor edx,1 -> 3-byte nop)",
+             "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
+             "forms": [{"find": f"4489e2 4889c7 48890424 83f201 0fb6d2 e8{plt(TCPDUMP_CTOR)}", "span": [10, 13], "replace": "0f1f00"}]},
             {"name": "skip the SystemLoad (CPU) status item created in the same branch: jmp over its new, constructor and addStatusItem",
              "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
              "forms": [{"find": f"488983e8080000 e8{plt(NEW)} 488bb338090000 4889c7 48890424 e8{plt(SYSLOAD_CTOR)} 488b3424 4889df e8{plt(ADD_ITEM)}",

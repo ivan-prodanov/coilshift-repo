@@ -19,7 +19,9 @@ the Horn/Lock/Boombox sound settings and Replace Horn are not changed.
   and hides otherwise (no stick, empty folder).
 - The dropdown has one row per sound, labelled with the file name without its extension, in the order
   Tesla lists them. Rows use the profile dropdown's own row style (`ProfileDropdown/FooterButton`, text
-  30 px in). Rows follow the stick live: a USB rescan relabels them in place.
+  30 px in: `LabelPadding:-30,0,0,0`, as Tesla's ProfileSettings row; `ButtonView::updatePaddings` takes
+  the label rect as the button rect minus the padding, so a positive value pushes the text outward).
+  The dropdown opens like the profile menu, from the icon toward the screen's middle. Rows follow the stick live: a USB rescan relabels them in place.
 - A tap plays that file once, as loud as it plays as the horn sound (Tesla's Horn collection volume: a
   set level that rises with speed), and closes the dropdown. A tap while a sound plays replaces it: the
   playing preview stops and the new one starts about a quarter second later.
@@ -44,6 +46,7 @@ holds it to 3320 bytes, Ghidra's size for the function; `.dynsym` says 4037, whi
 | locate | `ExternalSpeakerManager::instance()` | captures the singleton pointer it tests first (`$esm`), so the blob reads the manager without ever creating it |
 | blob | `TcpdumpStatusBarItem::updateButtonDisplay()` | `qs`, entry `update` at offset 0 |
 | create | `StatusBar::StatusBar` | the `RuntimeEnv::instance()+9` test's `je` → `nop nop`: the item is created on every car |
+| anchor | `StatusBar::StatusBar` | the item's `DropDownMenuStyle` argument loses its `xor edx,1` (3-byte nop): it gets `rightHandDrive()` like the lock and profile items instead of the inverse Tesla gives this far-right debug item |
 | skip SystemLoad | `StatusBar::StatusBar` | `call operator new` → `jmp short` over the SystemLoad item's new, constructor and `addStatusItem` |
 | init | `TcpdumpDropDownMenu::initUIMLLayout()` | first bytes → `jmp menu_init` |
 | row 0..4 | the slots `startAutoStopVariableTcpdump`, `startStopVariableTcpdump`, `startStopVariableTouchCapture`, `togglePerfReadout`, `frameMeterTopLeft` | first bytes → `mov esi, i; jmp play` |

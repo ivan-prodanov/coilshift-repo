@@ -375,6 +375,10 @@ def check_menu(elf, path, host_va, entries, strings):
           (f": missing {missing}" if missing else ""))
     styles = [x for x in strings if x.startswith(ROW_STYLE_BASE)]
     check(len(styles) == 1, f"rows get the profile dropdown's own style {ROW_STYLE_BASE}")
+    # ButtonView::updatePaddings: label rect = button rect - LabelPadding, so a NEGATIVE left value
+    # insets the text (Tesla's ProfileDropdown/ProfileSettings row uses LabelPadding:-30,0,0,0).
+    pad = re.search(r"LabelPadding:\s*(-?\d+)", styles[0]) if styles else None
+    check(pad is not None and int(pad.group(1)) < 0, "row text is inset (negative left LabelPadding, as Tesla's profile rows)")
     conf = open(os.path.join(ASSETS, "styles-common.conf")).read()
     block = conf[conf.index("[ProfileDropdown]"):]
     block = block[:block.index("\n[", 1)]
@@ -398,6 +402,11 @@ def check_statusbar(elf, path):
             following = [branch_target(x[2]) for x in insns[i + 2:i + 16] if x[1].startswith("call")]
             check(bool(set(following) & set(tcp)), "create: the Tcpdump item constructor follows")
     check(found, "create: found RuntimeEnv::instance(); cmpb $0x0,0x9(%rax)")
+    # The lock and profile items get DropDownMenuStyle = rightHandDrive(); stock gives the Tcpdump item
+    # rightHandDrive() ^ 1 (it sat at the far right), which opens its menu the other way.
+    tcall = [k for k, x in enumerate(insns) if x[1].startswith("call") and branch_target(x[2]) in tcp]
+    check(len(tcall) == 1 and not any(x[1] == "xorl" and x[2] == "$0x1, %edx" for x in insns[max(0, tcall[0] - 6):tcall[0]]),
+          "the speaker item's dropdown gets the profile menu's style (no xor $1 on its DropDownMenuStyle)")
     calls = [(k, x) for k, x in enumerate(insns) if x[1].startswith("call") and branch_target(x[2]) in sysload]
     check(len(calls) == 1, "SystemLoad constructor is called once in StatusBar::StatusBar")
     if calls:

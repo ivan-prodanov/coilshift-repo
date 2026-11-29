@@ -515,8 +515,9 @@ qs_data:
 .Licon:                 .asciz "volume/speaker_icon.png"
 .Lsig_sounds_updated:   .asciz "2collectionSoundsUpdated()"
 .Lslot_update:          .asciz "1updateButtonDisplay()"
-/* the profile dropdown's own button rows, text 30 px in like its name rows (ProfileDropdown/LeftMargin) */
-.Lrow_style:            .asciz "ProfileDropdown/FooterButton; LabelPadding:30,0,0,0;"
+/* the profile dropdown's own button rows, text 30 px in like its name rows. ButtonView's label rect
+ * is the button rect minus LabelPadding, so -30 insets it (as ProfileDropdown/ProfileSettings does) */
+.Lrow_style:            .asciz "ProfileDropdown/FooterButton; LabelPadding:-30,0,0,0;"
 .Lhorn:                 .asciz "Horn"
 .Lprop_pending:         .asciz "qsPendingUsbSound"
 .Lslot_retry:           .asciz "1frameMeterBottomLeft()"
