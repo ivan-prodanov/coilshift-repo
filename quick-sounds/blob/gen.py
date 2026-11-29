@@ -35,11 +35,22 @@ PLT = {
     "_ZN11DisplayView4showEb",
     "_ZN7QObject7connectEPKS_PKcS1_S3_N2Qt14ConnectionTypeE",
     "_ZN6QTimer10singleShotEiP7QObjectPKc",
+    "_ZN11DisplayView24getSubViewByUIMarkupNameERK7QStringb",
+    "__dynamic_cast",
+    "_ZN7QString16fromAscii_helperEPKci",
+    "_ZN7QString4freeEPNS_4DataE",
+    "_ZNK9QFileInfo16completeBaseNameEv",
+    "_ZN10ButtonView8setLabelERK7QString",
+    "_ZN11DisplayView8setStyleERK7QString",
 }
+GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView"}  # typeinfo, for the stock-style __dynamic_cast
 CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
-ENTRIES = ("update",)
+ENTRIES = ("update", "menu_init", "menu_refresh")
+MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"
+MENU_INIT_PROLOGUE = "41564155beffffffff"  # push r14; push r13; mov esi,-1
 
 R_X86_64_PC32, R_X86_64_PLT32 = 2, 4
+R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX = 9, 41, 42
 
 
 def assemble():
@@ -93,6 +104,8 @@ def blob():
     for off, typ, sym, add in relocs:
         if typ in (R_X86_64_PLT32, R_X86_64_PC32) and sym in PLT:
             to = "plt:" + sym
+        elif typ in (R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX) and sym in GOT:
+            to = "got:" + sym
         elif typ == R_X86_64_PC32 and sym in CAPTURES:
             to = CAPTURES[sym]
         else:
@@ -109,7 +122,7 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE],
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT],
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
              "scope": {"symbol": ESM_INSTANCE},
@@ -123,6 +136,9 @@ def rule_set():
              "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
              "forms": [{"find": f"488983e8080000 e8{plt(NEW)} 488bb338090000 4889c7 48890424 e8{plt(SYSLOAD_CTOR)} 488b3424 4889df e8{plt(ADD_ITEM)}",
                         "span": [7, 12], "replace": "eb22909090"}]},
+            {"name": "the dropdown's layout goes through the blob (TcpdumpDropDownMenu::initUIMLLayout -> menu_init): debug buttons hidden, sound rows kept",
+             "scope": {"symbol": MENU_INIT, "match": "start"}, "patched": "refuse",
+             "forms": [{"find": MENU_INIT_PROLOGUE, "span": [0, 5], "replace": "e9{rel:blob:qs+menu_init}"}]},
         ],
         "blobs": [blob()],
     }

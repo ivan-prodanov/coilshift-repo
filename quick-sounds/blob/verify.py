@@ -37,9 +37,22 @@ ALLOWED = {
     "plt:_ZN7QObject7connectEPKS_PKcS1_S3_N2Qt14ConnectionTypeE",
     "plt:_ZN6QTimer10singleShotEiP7QObjectPKc",
     "cap:esm",  # ExternalSpeakerManager's singleton pointer (.bss), read without creating it
+    # Task 2: the dropdown rows
+    "plt:_ZN11DisplayView24getSubViewByUIMarkupNameERK7QStringb",
+    "plt:__dynamic_cast",
+    "got:_ZTI10ButtonView",
+    "got:_ZTI11DisplayView",
+    "plt:_ZN7QString16fromAscii_helperEPKci",
+    "plt:_ZN7QString4freeEPNS_4DataE",
+    "plt:_ZNK9QFileInfo16completeBaseNameEv",
+    "plt:_ZN10ButtonView8setLabelERK7QString",
+    "plt:_ZN11DisplayView8setStyleERK7QString",
 }
 
 STATUSBAR_CTOR = "_ZN9StatusBarC2EP11DisplayView"
+MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"
+ASSETS = os.path.join(os.path.dirname(DEFAULT_LIB), "..", "assets")
+ROW_STYLE_BASE = "ProfileDropdown/FooterButton"  # the profile dropdown's own button rows
 ESM_INSTANCE = "_ZN22ExternalSpeakerManager8instanceEv"
 
 failures = []
@@ -200,7 +213,33 @@ def check_blob(elf, path, rules, caps):
     entries = blob.get("entries", {})
     for name, off in entries.items():
         check(host_va + off in starts, f"entry {name} (+{off:#x}) starts an instruction")
-    return host_va, entries
+    internal_calls = {branch_target(o) for _, mn, o, _ in insns
+                      if mn.startswith("call") and host_va <= (branch_target(o) or -1) < code_end}
+    for name in ("menu_init", "menu_refresh"):
+        check(name in entries, f"entry {name} exists")
+    check(host_va + entries.get("menu_refresh", -1) in internal_calls, "update refreshes the dropdown rows (calls menu_refresh)")
+    data = bytes.fromhex(blob["hex"])[code_end - host_va:]
+    return host_va, entries, [x.decode() for x in data.split(b"\0") if x]
+
+
+def check_menu(elf, path, host_va, entries, strings):
+    va, size = elf.by_name[MENU_INIT]
+    first = disasm(path, va, va + 5)[0]
+    check(first[1] == "jmp" and branch_target(first[2]) == host_va + entries.get("menu_init", -1),
+          "init: TcpdumpDropDownMenu::initUIMLLayout() jumps to the blob's menu_init")
+    uiml = open(os.path.join(ASSETS, "uiml", "tcpdump_dropdown.uiml")).read()
+    content = uiml[uiml.index('name="TcpdumpDropdownContent"'):]
+    slots = re.findall(r'<Template name="([^"]+)"', content)
+    check(len(slots) == 11, f"the template has 11 button slots ({len(slots)})")
+    missing = [n for n in slots if n not in strings]
+    check(not missing, "menu_init names every slot of TcpdumpDropdownContent (to hide them all)" +
+          (f": missing {missing}" if missing else ""))
+    styles = [x for x in strings if x.startswith(ROW_STYLE_BASE)]
+    check(len(styles) == 1, f"rows get the profile dropdown's own style {ROW_STYLE_BASE}")
+    conf = open(os.path.join(ASSETS, "styles-common.conf")).read()
+    block = conf[conf.index("[ProfileDropdown]"):]
+    block = block[:block.index("\n[", 1)]
+    check(re.search(r"^FooterButton\s*=", block, re.M) is not None, f"{ROW_STYLE_BASE} exists in styles-common.conf")
 
 
 def check_statusbar(elf, path):
@@ -243,7 +282,8 @@ def main():
         elf = Elf(patched)
         caps = {"esm": capture_esm(elf)}
         sys.path.insert(0, HERE)
-        check_blob(elf, path, rules, caps)
+        host_va, entries, strings = check_blob(elf, path, rules, caps)
+        check_menu(elf, path, host_va, entries, strings)
         check_statusbar(elf, path)
     if failures:
         sys.exit(f"{len(failures)} check(s) failed")
