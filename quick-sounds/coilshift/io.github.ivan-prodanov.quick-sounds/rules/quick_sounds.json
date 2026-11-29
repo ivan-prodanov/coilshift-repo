@@ -1,0 +1,117 @@
+{
+  "schema": 2,
+  "role": "browser-ui",
+  "live": "restart",
+  "requires_symbols": [
+    "_ZN20TcpdumpStatusBarItem19updateButtonDisplayEv",
+    "_ZN9StatusBarC2EP11DisplayView",
+    "_ZN22ExternalSpeakerManager8instanceEv"
+  ],
+  "sites": [
+    {
+      "name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
+      "scope": {
+        "symbol": "_ZN22ExternalSpeakerManager8instanceEv"
+      },
+      "forms": [
+        {
+          "find": "488b05{cap:esm:rip!w} 4885c0 74??"
+        }
+      ]
+    },
+    {
+      "name": "blob/qs.S over TcpdumpStatusBarItem::updateButtonDisplay: the speaker item's update",
+      "blob": "qs"
+    },
+    {
+      "name": "create the Tcpdump status item on every car (StatusBar ctor: RuntimeEnv::instance()+9 test, je -> nop nop)",
+      "scope": {
+        "symbol": "_ZN9StatusBarC2EP11DisplayView"
+      },
+      "patched": "refuse",
+      "forms": [
+        {
+          "find": "e8{rel:plt:_ZN10RuntimeEnv8instanceEv} 80780900 74??",
+          "span": [
+            9,
+            11
+          ],
+          "replace": "9090"
+        }
+      ]
+    },
+    {
+      "name": "skip the SystemLoad (CPU) status item created in the same branch: jmp over its new, constructor and addStatusItem",
+      "scope": {
+        "symbol": "_ZN9StatusBarC2EP11DisplayView"
+      },
+      "patched": "refuse",
+      "forms": [
+        {
+          "find": "488983e8080000 e8{rel:plt:_Znwm} 488bb338090000 4889c7 48890424 e8{rel:plt:_ZN23SystemLoadStatusBarItemC1EP11DisplayView} 488b3424 4889df e8{rel:plt:_ZN13StatusBarView13addStatusItemEP13StatusBarItem}",
+          "span": [
+            7,
+            12
+          ],
+          "replace": "eb22909090"
+        }
+      ]
+    }
+  ],
+  "blobs": [
+    {
+      "name": "qs",
+      "hex": "53554883ec084889fb488b7b50e88a000000488b7b48e881000000488b05000000004885c0742c4889c7488d35cf0000004889da488d0de000000041b880000000e800000000e87200000085c0400f95c5eb1631edbfd00700004889de488d15b7000000e8000000004889df400fb6f531d2e800000000488b43404885c07415488bb8b00800004885ff7409400fb6f5e8000000004883c4085d5bc34885ff741b4883ec08488d353c000000ba0100000031c9e8000000004883c408c3488b05000000004885c0741c488b40384885c074138b480c2b48087e0bb80500000039c10f4cc1c331c0c3766f6c756d652f737065616b65725f69636f6e2e706e670032636f6c6c656374696f6e536f756e64735570646174656428290031757064617465427574746f6e446973706c6179282900",
+      "place": "symbol_start",
+      "symbol": "_ZN20TcpdumpStatusBarItem19updateButtonDisplayEv",
+      "prologue": "41574156beffffffff41554154",
+      "fixups": [
+        {
+          "at": 30,
+          "kind": "pc32",
+          "to": "$esm",
+          "addend": -4
+        },
+        {
+          "at": 66,
+          "kind": "pc32",
+          "to": "plt:_ZN7QObject7connectEPKS_PKcS1_S3_N2Qt14ConnectionTypeE",
+          "addend": -4
+        },
+        {
+          "at": 101,
+          "kind": "pc32",
+          "to": "plt:_ZN6QTimer10singleShotEiP7QObjectPKc",
+          "addend": -4
+        },
+        {
+          "at": 115,
+          "kind": "pc32",
+          "to": "plt:_ZN13StatusBarItem4showEbb",
+          "addend": -4
+        },
+        {
+          "at": 145,
+          "kind": "pc32",
+          "to": "plt:_ZN11DisplayView4showEb",
+          "addend": -4
+        },
+        {
+          "at": 180,
+          "kind": "pc32",
+          "to": "plt:_ZN10StatusIcon8setImageEPKcii",
+          "addend": -4
+        },
+        {
+          "at": 192,
+          "kind": "pc32",
+          "to": "$esm",
+          "addend": -4
+        }
+      ],
+      "entries": {
+        "update": 0
+      }
+    }
+  ]
+}

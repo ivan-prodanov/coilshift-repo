@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Assemble blob/qs.S and write the Quick Sounds byte rule set.
+
+    python3 -I quick-sounds/blob/gen.py [--check]
+
+The rule set's blob hex and fixups come only from here, so the assembly stays the reviewed
+source. --check exits 1 if the rule set on disk differs from what this would write.
+"""
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "qs.S")
+PKG = os.path.join(HERE, "..", "coilshift", "io.github.ivan-prodanov.quick-sounds")
+OUT = os.path.join(PKG, "rules", "quick_sounds.json")
+
+HOST = "_ZN20TcpdumpStatusBarItem19updateButtonDisplayEv"  # 3320 bytes on 2026.38.6
+HOST_SIZE = 3320
+HOST_PROLOGUE = "41574156beffffffff41554154"  # push r15; push r14; mov esi,-1; push r13; push r12
+STATUSBAR_CTOR = "_ZN9StatusBarC2EP11DisplayView"
+ESM_INSTANCE = "_ZN22ExternalSpeakerManager8instanceEv"
+RUNTIMEENV = "_ZN10RuntimeEnv8instanceEv"
+NEW = "_Znwm"
+SYSLOAD_CTOR = "_ZN23SystemLoadStatusBarItemC1EP11DisplayView"
+ADD_ITEM = "_ZN13StatusBarView13addStatusItemEP13StatusBarItem"
+
+# The only outside functions the blob may call, each through its PLT stub.
+PLT = {
+    "_ZN10StatusIcon8setImageEPKcii",
+    "_ZN13StatusBarItem4showEbb",
+    "_ZN11DisplayView4showEb",
+    "_ZN7QObject7connectEPKS_PKcS1_S3_N2Qt14ConnectionTypeE",
+    "_ZN6QTimer10singleShotEiP7QObjectPKc",
+}
+CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
+ENTRIES = ("update",)
+
+R_X86_64_PC32, R_X86_64_PLT32 = 2, 4
+
+
+def assemble():
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = os.path.join(tmp, "qs.o")
+        subprocess.run(["clang", "-target", "x86_64-linux-gnu", "-c", SRC, "-o", obj], check=True)
+        return open(obj, "rb").read()
+
+
+def parse(elf):
+    """(.text bytes, [(offset, type, symbol, addend)], {symbol: offset} for .text symbols)"""
+    shoff, = struct.unpack_from("<Q", elf, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", elf, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQIIQQ", elf, shoff + i * shentsize) for i in range(shnum)]
+    shstr = secs[shstrndx]
+
+    def name(off, tab):
+        end = elf.index(b"\0", tab[4] + off)
+        return elf[tab[4] + off:end].decode()
+
+    by_name = {name(s[0], shstr): s for s in secs}
+    text_index = [name(s[0], shstr) for s in secs].index(".text")
+    text = by_name[".text"]
+    code = elf[text[4]:text[4] + text[5]]
+    symtab, strtab = by_name[".symtab"], secs[by_name[".symtab"][6]]
+    syms = []
+    for i in range(symtab[5] // 24):
+        st_name, _, _, st_shndx, st_value, _ = struct.unpack_from("<IBBHQQ", elf, symtab[4] + i * 24)
+        syms.append((name(st_name, strtab), st_shndx, st_value))
+    relocs = []
+    rela = by_name.get(".rela.text")
+    for i in range((rela[5] if rela else 0) // 24):
+        r_off, r_info, r_add = struct.unpack_from("<QQq", elf, rela[4] + i * 24)
+        relocs.append((r_off, r_info & 0xFFFFFFFF, syms[r_info >> 32][0], r_add))
+    labels = {n: v for n, sh, v in syms if sh == text_index and n}
+    return code, relocs, labels
+
+
+def layout():
+    """Offsets of qs.S's global labels: the entries and qs_data, where its strings begin."""
+    return {n: v for n, v in parse(assemble())[2].items() if not n.startswith(".")}
+
+
+def blob():
+    code, relocs, labels = parse(assemble())
+    if len(code) > HOST_SIZE:
+        sys.exit(f"the blob is {len(code)} bytes; {HOST} holds {HOST_SIZE}")
+    if labels.get("update") != 0:
+        sys.exit("entry update must be at offset 0: the host's callers enter there")
+    fixups = []
+    for off, typ, sym, add in relocs:
+        if typ in (R_X86_64_PLT32, R_X86_64_PC32) and sym in PLT:
+            to = "plt:" + sym
+        elif typ == R_X86_64_PC32 and sym in CAPTURES:
+            to = CAPTURES[sym]
+        else:
+            sys.exit(f"unexpected relocation {typ} to {sym!r} at {off:#x}")
+        fixups.append({"at": off, "kind": "pc32", "to": to, "addend": add})
+    return {"name": "qs", "hex": code.hex(), "place": "symbol_start", "symbol": HOST,
+            "prologue": HOST_PROLOGUE, "fixups": fixups,
+            "entries": {e: labels[e] for e in ENTRIES}}
+
+
+def rule_set():
+    plt = lambda s: "{rel:plt:%s}" % s
+    return {
+        "schema": 2,
+        "role": "browser-ui",
+        "live": "restart",
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE],
+        "sites": [
+            {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
+             "scope": {"symbol": ESM_INSTANCE},
+             "forms": [{"find": "488b05{cap:esm:rip!w} 4885c0 74??"}]},
+            {"name": "blob/qs.S over TcpdumpStatusBarItem::updateButtonDisplay: the speaker item's update",
+             "blob": "qs"},
+            {"name": "create the Tcpdump status item on every car (StatusBar ctor: RuntimeEnv::instance()+9 test, je -> nop nop)",
+             "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
+             "forms": [{"find": f"e8{plt(RUNTIMEENV)} 80780900 74??", "span": [9, 11], "replace": "9090"}]},
+            {"name": "skip the SystemLoad (CPU) status item created in the same branch: jmp over its new, constructor and addStatusItem",
+             "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
+             "forms": [{"find": f"488983e8080000 e8{plt(NEW)} 488bb338090000 4889c7 48890424 e8{plt(SYSLOAD_CTOR)} 488b3424 4889df e8{plt(ADD_ITEM)}",
+                        "span": [7, 12], "replace": "eb22909090"}]},
+        ],
+        "blobs": [blob()],
+    }
+
+
+def main():
+    text = json.dumps(rule_set(), indent=2) + "\n"
+    if "--check" in sys.argv:
+        same = os.path.exists(OUT) and open(OUT).read() == text
+        print("rule set is current" if same else "rule set is stale: run gen.py")
+        sys.exit(0 if same else 1)
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    open(OUT, "w").write(text)
+    print("wrote", os.path.relpath(OUT))
+
+
+if __name__ == "__main__":
+    main()
