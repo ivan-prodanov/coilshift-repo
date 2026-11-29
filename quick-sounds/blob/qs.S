@@ -16,13 +16,21 @@
  *   menu_refresh       rdi = the menu: row i shows USB sound i's name, unused rows hide.
  *   play               row i's tapped() reaches slot i, whose first bytes are now
  *                      `mov esi, i; jmp play`: rdi = the menu, esi = the row.
+ *   retry              TcpdumpDropDownMenu::frameMeterBottomLeft() jumps here: rdi = the menu.
+ *                      play's one-shot 250 ms timer, after a tap that found the speaker busy.
  *   preview_play       ESPreviewSound::enter() calls this instead of playSoundCollection():
  *                      rdi = manager, rsi = the previewed collection, edx = -1.
  *
  * How a tap plays (owner ruling 2026-11-29: the honk path stays Tesla's bytes):
- *   play arms the manager's dynamic property "qsPendingUsbSound" = row + 1, stops any preview
- *   (as the Boombox screen's preview button does) and asks Tesla's state machine to preview the
- *   Horn collection. When the preview state starts, preview_play finds the property set,
+ *   With the speaker state machine in ESNormal (state 0), play arms the manager's dynamic
+ *   property "qsPendingUsbSound" = row + 1, asks for a preview of the Horn collection and
+ *   disarms again: ESNormal::preview enters ESPreviewSound synchronously, so the arm is used up
+ *   inside that call and never outlives it. Otherwise something is playing: play stops a
+ *   preview (states 1-3, as the Boombox screen's preview button does; stopPreview goes through
+ *   ESStoppingMedia, whose preview() is unhandled, and stopMedia() returns to ESNormal 150 ms
+ *   later), keeps row + 1 in menu+0x990 and retries once after 250 ms; a retry that still finds
+ *   the speaker busy (a honk, the megaphone) gives up quietly.
+ *   When the preview state starts, preview_play finds the property set,
  *   clears it, and runs Tesla's playSoundCollection() steps itself with sound "USB<row>" in
  *   place of the collection's saved sound: setCurrentPlayingSource, setCurrentSoundID(-1),
  *   then tryPlayCurrentSource()'s USB branch (id into manager+0xb0, GUI_externalSpeakerMediaActive
@@ -41,6 +49,7 @@
  *   item+0x40  its DropDownMenu (stock shows/hides the menu's +0x8b0 view with the item)
  *   item+0x48  dark-view StatusIcon, item+0x50 light-view StatusIcon
  *   menu+0x968 .. +0x988  the rows' ButtonView* (zeroed by the menu's constructor)
+ *   menu+0x990  (dword) row + 1 waiting for play's retry (the old 6th row slot; zeroed likewise)
  *   manager+0xa8 (byte) / +0xb0 (QString id)  as tryPlayCurrentSource() sets them
  *   ExternalSound+0x18  its type; 0x20 = a USB file
  *   manager+0x38  QList<QFileInfo>: the USB Boombox files Tesla accepted (d: +8 begin, +0xc end)
@@ -57,6 +66,8 @@
 #define MENU_ROWS 0x968
 #define SLOT_STRIDE 40              /* .Lrow_slots entries are padded to this */
 #define USB_SOUND 0x20              /* ExternalSound type of a USB Boombox file */
+#define MENU_RETRY_ROW 0x990        /* row + 1 waiting for its retry; a menu field the ctor zeroes */
+#define RETRY_PLAY_MS 250           /* stopMedia() returns to ESNormal 150 ms after a stop */
 
 /* entry "update": show the item while Tesla lists at least one USB sound */
         .globl  update
@@ -243,43 +254,115 @@ play:
         push    rbx
         push    rbp
         push    r12
-        sub     rsp, 32                                 /* [rsp] QVariant, [rsp+16] Horn, [rsp+24] QString */
+        sub     rsp, 16                                 /* calls see a 16-byte aligned rsp */
         mov     rbx, rdi
         mov     r12d, esi
         call    .Lusb_count                             /* the list may have changed since it was drawn */
         cmp     r12d, eax
         jae     .Lplay_close
         mov     rbp, qword ptr [rip + qs_esm]           /* usb_count > 0 means the manager exists */
+        mov     rdi, rbp
+        call    _ZN22ExternalSpeakerManager13inNormalStateEv
+        test    al, al
+        jz      .Lplay_busy
+        mov     rdi, rbp                                /* idle: preview it now */
+        mov     esi, r12d
+        call    .Lpreview_row
+        jmp     .Lplay_close
+.Lplay_busy:                                            /* something plays: stop a preview (a new tap */
+        mov     rdi, rbp                                /* replaces it), then retry once when the state */
+        call    _ZN22ExternalSpeakerManager14inPreviewStateEv   /* machine is back in ESNormal */
+        test    al, al
+        jz      1f
+        mov     rdi, rbp
+        call    _ZN22ExternalSpeakerManager11stopPreviewEv
+1:      lea     eax, [r12 + 1]
+        mov     dword ptr [rbx + MENU_RETRY_ROW], eax
+        mov     edi, RETRY_PLAY_MS
+        mov     rsi, rbx
+        lea     rdx, [rip + .Lslot_retry]
+        call    _ZN6QTimer10singleShotEiP7QObjectPKc
+.Lplay_close:
+        mov     rdi, rbx                                /* the dropdown closes after a tap */
+        call    _ZN14DisclosureView7dismissEv
+        add     rsp, 16
+        pop     r12
+        pop     rbp
+        pop     rbx
+        ret
+
+/* entry "retry": rdi = the menu (its frameMeterBottomLeft() slot, fired once by play's timer) */
+        .globl  retry
+retry:
+        push    rbx
+        push    rbp
+        push    r12                                     /* calls see a 16-byte aligned rsp */
+        mov     rbx, rdi
+        mov     r12d, dword ptr [rbx + MENU_RETRY_ROW]
+        mov     dword ptr [rbx + MENU_RETRY_ROW], 0
+        test    r12d, r12d
+        jz      1f
+        dec     r12d                                    /* the row */
+        call    .Lusb_count
+        cmp     r12d, eax
+        jae     1f
+        mov     rbp, qword ptr [rip + qs_esm]
+        mov     rdi, rbp
+        call    _ZN22ExternalSpeakerManager13inNormalStateEv
+        test    al, al                                  /* still busy (a honk, the megaphone...): */
+        jz      1f                                      /* give up quietly */
+        mov     rdi, rbp
+        mov     esi, r12d
+        call    .Lpreview_row
+1:      pop     r12
+        pop     rbp
+        pop     rbx
+        ret
+
+/* rdi = manager in ESNormal, esi = row: arm, preview the Horn collection, disarm. ESNormal::preview
+ * enters ESPreviewSound synchronously, so preview_play has consumed the arm (or never will) by the
+ * time previewSoundCollection returns: no arm outlives this call. */
+.Lpreview_row:
+        push    rbx
+        push    rbp
+        push    r12
+        sub     rsp, 32                                 /* [rsp] QVariant, [rsp+16] Horn, [rsp+24] QString */
+        mov     rbx, rdi
+        mov     r12d, esi
         lea     rdi, [rip + .Lhorn]
         mov     esi, -1
         call    _ZN7QString16fromAscii_helperEPKci
         mov     qword ptr [rsp + 24], rax
-        mov     rdi, rbp
+        mov     rdi, rbx
         lea     rsi, [rsp + 24]
         call    _ZN22ExternalSpeakerManager18getSoundCollectionERK7QString
         mov     qword ptr [rsp + 16], rax
         mov     rdi, qword ptr [rsp + 24]
         call    .Lqstring_release
         cmp     qword ptr [rsp + 16], 0
-        je      .Lplay_close
-        mov     rdi, rbp                                /* a new tap replaces what plays */
-        call    _ZN22ExternalSpeakerManager11stopPreviewEv
+        je      1f
         mov     rdi, rsp                                /* arm: row + 1 */
         lea     esi, [r12 + 1]
         call    _ZN8QVariantC1Ei
-        mov     rdi, rbp
+        mov     rdi, rbx
         lea     rsi, [rip + .Lprop_pending]
         mov     rdx, rsp
         call    _ZN7QObject11setPropertyEPKcRK8QVariant
         mov     rdi, rsp
         call    _ZN8QVariantD2Ev
-        mov     rdi, rbp
+        mov     rdi, rbx
         mov     rsi, qword ptr [rsp + 16]
         call    _ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection
-.Lplay_close:
-        mov     rdi, rbx                                /* the dropdown closes after a tap */
-        call    _ZN14DisclosureView7dismissEv
-        add     rsp, 32
+        mov     rdi, rsp                                /* disarm, whatever happened */
+        xor     esi, esi
+        call    _ZN8QVariantC1Ei
+        mov     rdi, rbx
+        lea     rsi, [rip + .Lprop_pending]
+        mov     rdx, rsp
+        call    _ZN7QObject11setPropertyEPKcRK8QVariant
+        mov     rdi, rsp
+        call    _ZN8QVariantD2Ev
+1:      add     rsp, 32
         pop     r12
         pop     rbp
         pop     rbx
@@ -318,8 +401,9 @@ preview_play:
         call    _ZN7QObject11setPropertyEPKcRK8QVariant
         mov     rdi, rsp
         call    _ZN8QVariantD2Ev
-        dec     r13d                                    /* the row */
-        cmp     r13d, MAX_USB_SOUNDS
+        dec     r13d                                    /* the row, re-checked against the list */
+        call    .Lusb_count                             /* (also keeps .Lusb_keys in bounds) */
+        cmp     r13d, eax
         jae     .Lpreview_done
         lea     rdi, [rip + .Lusb_keys]                 /* "USB<row>", the key Tesla gives that file */
         lea     eax, [r13 + r13*4]
@@ -333,9 +417,9 @@ preview_play:
         mov     r14, rax
         mov     rdi, qword ptr [rsp + 16]
         call    .Lqstring_release
-        test    r14, r14                                /* the stick changed: play nothing, as */
-        jz      .Lpreview_done                          /* tryPlayCurrentSource does on a miss */
-        cmp     dword ptr [r14 + 0x18], USB_SOUND
+        test    r14, r14                                /* never misses in practice: updateUSBSounds */
+        jz      .Lpreview_done                          /* keeps USB0..USB4 (type 0x20) even when empty */
+        cmp     dword ptr [r14 + 0x18], USB_SOUND       /* belt and braces: a USB file sound */
         jne     .Lpreview_done
         mov     rdi, rbx                                /* playSoundCollection(collection, -1) ... */
         mov     rsi, rbp
@@ -404,7 +488,10 @@ preview_play:
         add     rsp, 8
 1:      ret
 
-/* eax = how many USB Boombox sounds Tesla lists, 0..MAX_USB_SOUNDS; 0 without a manager */
+/* eax = how many USB Boombox sounds Tesla lists, 0..MAX_USB_SOUNDS; 0 without a manager.
+ * Clobbers rax, rcx only. (Global label so verify.py can find it; called through .Lusb_count.) */
+        .globl  usb_count
+usb_count:
 .Lusb_count:
         mov     rax, qword ptr [rip + qs_esm]
         test    rax, rax
@@ -432,6 +519,7 @@ qs_data:
 .Lrow_style:            .asciz "ProfileDropdown/FooterButton; LabelPadding:30,0,0,0;"
 .Lhorn:                 .asciz "Horn"
 .Lprop_pending:         .asciz "qsPendingUsbSound"
+.Lslot_retry:           .asciz "1frameMeterBottomLeft()"
 .Lsig_tapped:           .asciz "2tapped(ControlBase*)"
 .Lusb_keys:             .ascii "USB0\0USB1\0USB2\0USB3\0USB4\0"
 /* row i's slot, SLOT_STRIDE bytes apart; the rule set points each slot at play(i) */

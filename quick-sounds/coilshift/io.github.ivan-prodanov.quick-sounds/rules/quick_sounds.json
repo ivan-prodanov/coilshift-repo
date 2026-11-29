@@ -8,11 +8,13 @@
     "_ZN22ExternalSpeakerManager8instanceEv",
     "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv",
     "_ZN14ESPreviewSound5enterEv",
+    "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv",
     "_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv",
     "_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv",
     "_ZN19TcpdumpDropDownMenu29startStopVariableTouchCaptureEv",
     "_ZN19TcpdumpDropDownMenu17togglePerfReadoutEv",
-    "_ZN19TcpdumpDropDownMenu17frameMeterTopLeftEv"
+    "_ZN19TcpdumpDropDownMenu17frameMeterTopLeftEv",
+    "_ZN22ExternalSpeakerManager13inNormalStateEv"
   ],
   "sites": [
     {
@@ -173,6 +175,24 @@
       ]
     },
     {
+      "name": "retry: _ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv (play's one-shot timer slot) -> jmp retry",
+      "scope": {
+        "symbol": "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv",
+        "match": "start"
+      },
+      "patched": "refuse",
+      "forms": [
+        {
+          "find": "534889fbe8????????4889c7",
+          "span": [
+            0,
+            5
+          ],
+          "replace": "e9{rel:blob:qs+retry}"
+        }
+      ]
+    },
+    {
       "name": "preview start goes through the blob (ESPreviewSound::enter: playSoundCollection -> preview_play), which plays a tapped USB sound once and otherwise tail-jumps to the stock playSoundCollection; the honk path (ESHornSound::enter -> playHorn) is untouched",
       "scope": {
         "symbol": "_ZN14ESPreviewSound5enterEv"
@@ -193,7 +213,7 @@
   "blobs": [
     {
       "name": "qs",
-      "hex": "53554883ec084889fb488b7b50e833040000488b7b48e82a040000488b05000000004885c0742c4889c7488d35780400004889da488d0d8904000041b880000000e800000000e81b04000085c0400f95c5eb1631edbfd00700004889de488d1560040000e8000000004889df400fb6f531d2e800000000488b43404885c0741e488bb8b00800004885ff7409400fb6f5e800000000488b7b40e80b0100004883c4085d5bc353415441554883ec104889fb4531e44c8d2d6305000041807d00000f84d90000004c89efbeffffffffe800000000488904244889df4889e6ba01000000e8000000004889442408488b3c24e83d030000488b7c24084885ff0f848a000000488b3500000000488b150000000031c9e8000000004885c0747048894424084889c731f6e8000000004183fc05735b488b4424084a8984e3680900004889c7488d35de0300004889da416bcc28488d05ff0300004801c14531c0e800000000488d3d72030000beffffffffe80000000048890424488b7c24084889e6e800000000488b3c24e8a502000041ffc449ffc541807dff0075f6e91cffffff4883c410415d415c5bc35341544155415641574883ec104889fbe8a80200004189c5488b05000000004531f64885c074044c8b70384531e44e8bbce3680900004d85ff743e4539ec732f496346084c01e0498d74c6184889e7e8000000004c89ff4889e6e800000000488b3c24e821020000be01000000eb0231f64c89ffe80000000041ffc44183fc0572ac4883c410415f415e415d415c5bc3535541544883ec204889fb4189f4e81a0200004139c4737d488b2d00000000488d3db1020000beffffffffe80000000048894424184889ef488d742418e8000000004889442410488b7c2418e8a801000048837c241000743c4889efe8000000004889e7418d742401e8000000004889ef488d35640200004889e2e8000000004889e7e8000000004889ef488b742410e8000000004889dfe8000000004883c420415c5d5bc353554154415541564883ec204889fb4889f54189d44889e74889de488d1514020000e8000000004889e731f6e8000000004189c54889e7e8000000004585ed0f84f40000004889e731f6e8000000004889df488d35dd0100004889e2e8000000004889e7e80000000041ffcd4183fd050f83b6000000488d3de1010000438d44ad004801c7beffffffffe80000000048894424104889df488d742410e8000000004989c6488b7c2410e8a50000004d85f6747941837e182075724889df4889eee8000000004889df4489e6e800000000488d7c24104c89f6e800000000488bbbb0000000488b442410488983b0000000e85e000000c644241801488b3d00000000488d742418e800000000c683a8000000014c89f7e8000000004885c0740d4889df4889c631d2e8000000004883c420415e415d415c5d5bc34889df4889ee4489e24883c420415e415d415c5d5be900000000f0ff0f750d4883ec08e8000000004883c408c34885ff741b4883ec08488d353c000000ba0100000031c9e8000000004883c408c3488b05000000004885c0741c488b40384885c074138b480c2b48087e0bb80500000039c10f4cc1c331c0c3766f6c756d652f737065616b65725f69636f6e2e706e670032636f6c6c656374696f6e536f756e64735570646174656428290031757064617465427574746f6e446973706c617928290050726f66696c6544726f70646f776e2f466f6f746572427574746f6e3b204c6162656c50616464696e673a33302c302c302c303b00486f726e00717350656e64696e67557362536f756e64003274617070656428436f6e74726f6c426173652a2900555342300055534231005553423200555342330055534234003173746172744175746f53746f705661726961626c6554637064756d70282900000000000000000031737461727453746f705661726961626c6554637064756d7028290000000000000000000000000031737461727453746f705661726961626c65546f756368436170747572652829000000000000000031746f67676c6550657266526561646f757428290000000000000000000000000000000000000000316672616d654d65746572546f704c656674282900000000000000000000000000000000000000004361707475726553746172744175746f53746f70427574746f6e0043617074757265537461727453746f70427574746f6e00546f75636843617074757265537461727453746f70427574746f6e00536e6966666572427574746f6e00467472616365537461727453746f70427574746f6e00756950657266526561646f757473546f67676c650075694672616d654d65746572427574746f6e53686f77546f704c6566740075694672616d654d65746572427574746f6e53686f77426f74746f6d4c6566740075694672616d654d65746572427574746f6e53686f77426f74746f6d52696768740075694672616d654d65746572427574746f6e436c6f73650044756d705472616365427574746f6e0000",
+      "hex": "53554883ec084889fb488b7b50e803050000488b7b48e8fa040000488b05000000004885c0742c4889c7488d35480500004889da488d0d5905000041b880000000e800000000e8eb04000085c0400f95c5eb1631edbfd00700004889de488d1530050000e8000000004889df400fb6f531d2e800000000488b43404885c0741e488bb8b00800004885ff7409400fb6f5e800000000488b7b40e80b0100004883c4085d5bc353415441554883ec104889fb4531e44c8d2d4b06000041807d00000f84d90000004c89efbeffffffffe800000000488904244889df4889e6ba01000000e8000000004889442408488b3c24e80d040000488b7c24084885ff0f848a000000488b3500000000488b150000000031c9e8000000004885c0747048894424084889c731f6e8000000004183fc05735b488b4424084a8984e3680900004889c7488d35c60400004889da416bcc28488d05e70400004801c14531c0e800000000488d3d42040000beffffffffe80000000048890424488b7c24084889e6e800000000488b3c24e87503000041ffc449ffc541807dff0075f6e91cffffff4883c410415d415c5bc35341544155415641574883ec104889fbe8780300004189c5488b05000000004531f64885c074044c8b70384531e44e8bbce3680900004d85ff743e4539ec732f496346084c01e0498d74c6184889e7e8000000004c89ff4889e6e800000000488b3c24e8f1020000be01000000eb0231f64c89ffe80000000041ffc44183fc0572ac4883c410415f415e415d415c5bc3535541544883ec104889fb4189f4e8ea0200004139c47353488b2d000000004889efe80000000084c0740d4889ef4489e6e893000000eb334889efe80000000084c074084889efe800000000418d442401898390090000bffa0000004889de488d1558030000e8000000004889dfe8000000004883c410415c5d5bc3535541544889fb448ba390090000c78390090000000000004585e4742b41ffcce85c0200004139c4731e488b2d000000004889efe80000000084c0740b4889ef4489e6e805000000415c5d5bc3535541544883ec204889fb4189f4488d3dc9020000beffffffffe80000000048894424184889df488d742418e8000000004889442410488b7c2418e8c001000048837c24100074584889e7418d742401e8000000004889df488d35840200004889e2e8000000004889e7e8000000004889df488b742410e8000000004889e731f6e8000000004889df488d35530200004889e2e8000000004889e7e8000000004883c420415c5d5bc353554154415541564883ec204889fb4889f54189d44889e74889de488d1518020000e8000000004889e731f6e8000000004189c54889e7e8000000004585ed0f84f80000004889e731f6e8000000004889df488d35e10100004889e2e8000000004889e7e80000000041ffcde81a0100004139c50f83b6000000488d3df9010000438d44ad004801c7beffffffffe80000000048894424104889df488d742410e8000000004989c6488b7c2410e8a50000004d85f6747941837e182075724889df4889eee8000000004889df4489e6e800000000488d7c24104c89f6e800000000488bbbb0000000488b442410488983b0000000e85e000000c644241801488b3d00000000488d742418e800000000c683a8000000014c89f7e8000000004885c0740d4889df4889c631d2e8000000004883c420415e415d415c5d5bc34889df4889ee4489e24883c420415e415d415c5d5be900000000f0ff0f750d4883ec08e8000000004883c408c34885ff741b4883ec08488d353c000000ba0100000031c9e8000000004883c408c3488b05000000004885c0741c488b40384885c074138b480c2b48087e0bb80500000039c10f4cc1c331c0c3766f6c756d652f737065616b65725f69636f6e2e706e670032636f6c6c656374696f6e536f756e64735570646174656428290031757064617465427574746f6e446973706c617928290050726f66696c6544726f70646f776e2f466f6f746572427574746f6e3b204c6162656c50616464696e673a33302c302c302c303b00486f726e00717350656e64696e67557362536f756e6400316672616d654d65746572426f74746f6d4c6566742829003274617070656428436f6e74726f6c426173652a2900555342300055534231005553423200555342330055534234003173746172744175746f53746f705661726961626c6554637064756d70282900000000000000000031737461727453746f705661726961626c6554637064756d7028290000000000000000000000000031737461727453746f705661726961626c65546f756368436170747572652829000000000000000031746f67676c6550657266526561646f757428290000000000000000000000000000000000000000316672616d654d65746572546f704c656674282900000000000000000000000000000000000000004361707475726553746172744175746f53746f70427574746f6e0043617074757265537461727453746f70427574746f6e00546f75636843617074757265537461727453746f70427574746f6e00536e6966666572427574746f6e00467472616365537461727453746f70427574746f6e00756950657266526561646f757473546f67676c650075694672616d654d65746572427574746f6e53686f77546f704c6566740075694672616d654d65746572427574746f6e53686f77426f74746f6d4c6566740075694672616d654d65746572427574746f6e53686f77426f74746f6d52696768740075694672616d654d65746572427574746f6e436c6f73650044756d705472616365427574746f6e0000",
       "place": "symbol_start",
       "symbol": "_ZN20TcpdumpStatusBarItem19updateButtonDisplayEv",
       "prologue": "41574156beffffffff41554154",
@@ -313,163 +333,211 @@
           "addend": -4
         },
         {
-          "at": 613,
+          "at": 604,
           "kind": "pc32",
-          "to": "plt:_ZN7QString16fromAscii_helperEPKci",
+          "to": "sym:_ZN22ExternalSpeakerManager13inNormalStateEv",
           "addend": -4
         },
         {
-          "at": 631,
+          "at": 629,
           "kind": "pc32",
-          "to": "plt:_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
+          "to": "plt:_ZN22ExternalSpeakerManager14inPreviewStateEv",
           "addend": -4
         },
         {
-          "at": 662,
+          "at": 641,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager11stopPreviewEv",
           "addend": -4
         },
         {
-          "at": 675,
+          "at": 672,
           "kind": "pc32",
-          "to": "plt:_ZN8QVariantC1Ei",
+          "to": "plt:_ZN6QTimer10singleShotEiP7QObjectPKc",
           "addend": -4
         },
         {
-          "at": 693,
-          "kind": "pc32",
-          "to": "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
-          "addend": -4
-        },
-        {
-          "at": 701,
-          "kind": "pc32",
-          "to": "plt:_ZN8QVariantD2Ev",
-          "addend": -4
-        },
-        {
-          "at": 714,
-          "kind": "pc32",
-          "to": "plt:_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
-          "addend": -4
-        },
-        {
-          "at": 722,
+          "at": 680,
           "kind": "pc32",
           "to": "plt:_ZN14DisclosureView7dismissEv",
           "addend": -4
         },
         {
-          "at": 770,
+          "at": 738,
           "kind": "pc32",
-          "to": "plt:_ZNK7QObject8propertyEPKc",
+          "to": "$esm",
           "addend": -4
         },
         {
-          "at": 780,
+          "at": 746,
           "kind": "pc32",
-          "to": "plt:_ZNK8QVariant5toIntEPb",
+          "to": "sym:_ZN22ExternalSpeakerManager13inNormalStateEv",
           "addend": -4
         },
         {
-          "at": 791,
-          "kind": "pc32",
-          "to": "plt:_ZN8QVariantD2Ev",
-          "addend": -4
-        },
-        {
-          "at": 810,
-          "kind": "pc32",
-          "to": "plt:_ZN8QVariantC1Ei",
-          "addend": -4
-        },
-        {
-          "at": 828,
-          "kind": "pc32",
-          "to": "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
-          "addend": -4
-        },
-        {
-          "at": 836,
-          "kind": "pc32",
-          "to": "plt:_ZN8QVariantD2Ev",
-          "addend": -4
-        },
-        {
-          "at": 874,
+          "at": 797,
           "kind": "pc32",
           "to": "plt:_ZN7QString16fromAscii_helperEPKci",
           "addend": -4
         },
         {
-          "at": 892,
+          "at": 815,
+          "kind": "pc32",
+          "to": "plt:_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
+          "addend": -4
+        },
+        {
+          "at": 851,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantC1Ei",
+          "addend": -4
+        },
+        {
+          "at": 869,
+          "kind": "pc32",
+          "to": "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
+          "addend": -4
+        },
+        {
+          "at": 877,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantD2Ev",
+          "addend": -4
+        },
+        {
+          "at": 890,
+          "kind": "pc32",
+          "to": "plt:_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+          "addend": -4
+        },
+        {
+          "at": 900,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantC1Ei",
+          "addend": -4
+        },
+        {
+          "at": 918,
+          "kind": "pc32",
+          "to": "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
+          "addend": -4
+        },
+        {
+          "at": 926,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantD2Ev",
+          "addend": -4
+        },
+        {
+          "at": 974,
+          "kind": "pc32",
+          "to": "plt:_ZNK7QObject8propertyEPKc",
+          "addend": -4
+        },
+        {
+          "at": 984,
+          "kind": "pc32",
+          "to": "plt:_ZNK8QVariant5toIntEPb",
+          "addend": -4
+        },
+        {
+          "at": 995,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantD2Ev",
+          "addend": -4
+        },
+        {
+          "at": 1014,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantC1Ei",
+          "addend": -4
+        },
+        {
+          "at": 1032,
+          "kind": "pc32",
+          "to": "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
+          "addend": -4
+        },
+        {
+          "at": 1040,
+          "kind": "pc32",
+          "to": "plt:_ZN8QVariantD2Ev",
+          "addend": -4
+        },
+        {
+          "at": 1082,
+          "kind": "pc32",
+          "to": "plt:_ZN7QString16fromAscii_helperEPKci",
+          "addend": -4
+        },
+        {
+          "at": 1100,
           "kind": "pc32",
           "to": "plt:_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
           "addend": -4
         },
         {
-          "at": 928,
+          "at": 1136,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
           "addend": -4
         },
         {
-          "at": 939,
+          "at": 1147,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
           "addend": -4
         },
         {
-          "at": 952,
+          "at": 1160,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager18idForExternalSoundEPK13ExternalSound",
           "addend": -4
         },
         {
-          "at": 988,
+          "at": 1196,
           "kind": "pc32",
           "to": "got:GUI_externalSpeakerMediaActive",
           "addend": -4
         },
         {
-          "at": 998,
+          "at": 1206,
           "kind": "pc32",
           "to": "plt:_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb",
           "addend": -4
         },
         {
-          "at": 1013,
+          "at": 1221,
           "kind": "pc32",
           "to": "plt:_ZNK13ExternalSound17getCurrentSoundIDEv",
           "addend": -4
         },
         {
-          "at": 1031,
+          "at": 1239,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
           "addend": -4
         },
         {
-          "at": 1070,
+          "at": 1278,
           "kind": "pc32",
           "to": "plt:_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",
           "addend": -4
         },
         {
-          "at": 1084,
+          "at": 1292,
           "kind": "pc32",
           "to": "plt:_ZN7QString4freeEPNS_4DataE",
           "addend": -4
         },
         {
-          "at": 1117,
+          "at": 1325,
           "kind": "pc32",
           "to": "plt:_ZN10StatusIcon8setImageEPKcii",
           "addend": -4
         },
         {
-          "at": 1129,
+          "at": 1337,
           "kind": "pc32",
           "to": "$esm",
           "addend": -4
@@ -480,7 +548,8 @@
         "menu_init": 165,
         "menu_refresh": 425,
         "play": 569,
-        "preview_play": 735
+        "retry": 693,
+        "preview_play": 939
       }
     }
   ]

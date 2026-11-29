@@ -66,7 +66,12 @@ ALLOWED = {
     "plt:_ZNK13ExternalSound17getCurrentSoundIDEv",
     "plt:_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
     "plt:_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",  # stock preview
+    # Review fix C1: a tap while the speaker is busy stops what plays and retries once
+    "sym:_ZN22ExternalSpeakerManager13inNormalStateEv",  # no PLT stub: a direct call
+    "plt:_ZN22ExternalSpeakerManager14inPreviewStateEv",
 }
+IN_NORMAL_STATE = "sym:_ZN22ExternalSpeakerManager13inNormalStateEv"
+RETRY_SLOT = "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv"  # first bytes become `jmp qs+retry`
 
 # Owner ruling 2026-11-29 ("Leave horn path alone"): everything a honk runs stays Tesla's bytes.
 HONK_PATH = [
@@ -94,6 +99,7 @@ STORES_ALLOWED = {
     "0x968(%rbx,%r12,8)",     # menu_init: the menu's row pointers
     "0xb0(%rbx)",             # preview_play: the manager's playing-sound id, as tryPlayCurrentSource sets it
     "0xa8(%rbx)",             # preview_play: the manager's "waiting for media confirmation" flag, likewise
+    "0x990(%rbx)",            # play/retry: the row waiting for its retry (a menu field the ctor zeroes)
 }
 
 STATUSBAR_CTOR = "_ZN9StatusBarC2EP11DisplayView"
@@ -178,15 +184,37 @@ def disasm(path, start, stop):
     out = subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn", f"--start-address={start:#x}",
                           f"--stop-address={stop:#x}", path], check=True, capture_output=True, text=True).stdout
     insns = []
+    prefix_at = None  # objdump prints a prefix (lock, rep...) on its own line: it starts the next instruction
     for line in out.splitlines():
         m = re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)$", line)
         if not m:
             continue
         ops = m.group(3)
+        if m.group(2) in PREFIXES and not ops.split("#")[0].strip():
+            prefix_at = int(m.group(1), 16) if prefix_at is None else prefix_at
+            continue
         rip = re.search(r"#\s*0x([0-9a-f]+)", ops)
-        insns.append((int(m.group(1), 16), m.group(2), ops.split("#")[0].split("<")[0].strip(),
+        va = int(m.group(1), 16) if prefix_at is None else prefix_at
+        prefix_at = None
+        insns.append((va, m.group(2), ops.split("#")[0].split("<")[0].strip(),
                       int(rip.group(1), 16) if rip else None))
     return insns
+
+
+def operands(ops):
+    """AT&T operands split on commas at parenthesis depth 0: 0x968(%rbx,%r12,8) stays one operand."""
+    parts, depth, cur = [], 0, ""
+    for ch in ops:
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    return parts + [cur.strip()] if cur.strip() else parts
+
+
+PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz"}
 
 
 def branch_target(ops):
@@ -266,12 +294,35 @@ def check_blob(elf, path, rules, caps):
     internal_calls = {branch_target(o) for _, mn, o, _ in insns
                       if mn.startswith("call") and host_va <= (branch_target(o) or -1) < code_end}
     for _, mn, ops, _ in insns:
-        dest = ops.split(",")[-1].strip() if "," in ops else (ops if mn.startswith(("inc", "dec")) else "")
+        ops_list = operands(ops)
+        dest = ops_list[-1] if len(ops_list) > 1 or mn.startswith(("inc", "dec", "not", "neg")) else ""
         if "(" in dest and not mn.startswith(("call", "j", "cmp", "test", "push", "lea", "nop")) \
                 and "%rsp" not in dest and "%rip" not in dest:
             check(dest in STORES_ALLOWED, f"blob writes memory only where the design says: {mn} {ops}")
-    for name in ("menu_init", "menu_refresh", "play", "preview_play"):
+    for name in ("menu_init", "menu_refresh", "play", "preview_play", "retry"):
         check(name in entries, f"entry {name} exists")
+    check(IN_NORMAL_STATE in reached, "the blob asks inNormalState() before previewing")
+    qv, sp = (elf.plt_of["_ZN8QVariantC1Ei"], elf.plt_of["_ZN7QObject11setPropertyEPKcRK8QVariant"])
+    psc = elf.plt_of["_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection"]
+    for k, (va, mn, ops, _) in enumerate(insns):
+        if mn.startswith("call") and branch_target(ops) == psc:
+            after = insns[k + 1:k + 10]
+            cleared = any(after[j][1].startswith("call") and branch_target(after[j][2]) == qv
+                          and after[j - 1][1] == "xorl" and after[j - 1][2] == "%esi, %esi"
+                          and any(x[1].startswith("call") and branch_target(x[2]) == sp for x in after[j:])
+                          for j in range(1, len(after)))
+            check(cleared, f"{va:#x}: the arm is cleared (setProperty(QVariant(0))) right after previewSoundCollection")
+    lay = gen.layout()
+    ends = sorted(v for v in lay.values())
+    start = lay.get("preview_play")
+    usb = lay.get("usb_count")
+    if start is None or usb is None:
+        check(False, "preview_play re-checks the row against usb_count (labels preview_play/usb_count exist)")
+    else:
+        stop = next((v for v in ends if v > start), code_end - host_va)
+        calls_in = {branch_target(o) for va, mn, o, _ in insns
+                    if host_va + start <= va < host_va + stop and mn.startswith("call")}
+        check(host_va + usb in calls_in, "preview_play re-checks the row against usb_count")
     check(host_va + entries.get("menu_refresh", -1) in internal_calls, "update refreshes the dropdown rows (calls menu_refresh)")
     data = bytes.fromhex(blob["hex"])[code_end - host_va:]
     return host_va, entries, [x.decode() for x in data.split(b"\0") if x]
@@ -294,7 +345,11 @@ def check_play(elf, orig, path, host_va, entries, strings):
         ok = (len(first) >= 2 and first[0][1] == "movl" and first[0][2] == f"${i:#x}, %esi"
               and first[1][1] == "jmp" and branch_target(first[1][2]) == host_va + entries.get("play", -1))
         check(ok, f"row {i}: {sym} starts with mov ${i},%esi; jmp play")
-    for want in ["2tapped(ControlBase*)", "Horn", "qsPendingUsbSound"] + \
+    va, _ = elf.by_name[RETRY_SLOT]
+    first = disasm(path, va, va + 5)
+    check(bool(first) and first[0][1] == "jmp" and branch_target(first[0][2]) == host_va + entries.get("retry", -1),
+          f"retry: {RETRY_SLOT} starts with jmp retry")
+    for want in ["2tapped(ControlBase*)", "Horn", "qsPendingUsbSound", "1frameMeterBottomLeft()"] + \
             ["1" + re.sub(r"^_ZN19TcpdumpDropDownMenu\d+", "", s)[:-2] + "()" for s in ROW_SLOTS]:
         check(want in strings, f"the blob carries the string {want!r}")
 

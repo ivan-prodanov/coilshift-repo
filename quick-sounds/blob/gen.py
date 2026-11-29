@@ -60,10 +60,14 @@ PLT = {
     "_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
     "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",
 }
+# Outside functions with no PLT stub (no stock caller): called directly through a sym: fixup.
+SYM = {"_ZN22ExternalSpeakerManager13inNormalStateEv"}
+PLT.add("_ZN22ExternalSpeakerManager14inPreviewStateEv")
 GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView",  # typeinfo, for the stock-style __dynamic_cast
        "GUI_externalSpeakerMediaActive"}           # set on every play, as tryPlayCurrentSource does
 CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
-ENTRIES = ("update", "menu_init", "menu_refresh", "play", "preview_play")
+ENTRIES = ("update", "menu_init", "menu_refresh", "play", "retry", "preview_play")
+RETRY_SLOT = ("_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv", "534889fbe8????????4889c7")
 PREVIEW_ENTER = "_ZN14ESPreviewSound5enterEv"
 PLAY_SOUND_COLLECTION = "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni"
 # Row i's slot: its first bytes (a find, symbol-scoped) become `mov esi, i; jmp play` (10 bytes).
@@ -132,6 +136,8 @@ def blob():
     for off, typ, sym, add in relocs:
         if typ in (R_X86_64_PLT32, R_X86_64_PC32) and sym in PLT:
             to = "plt:" + sym
+        elif typ in (R_X86_64_PLT32, R_X86_64_PC32) and sym in SYM:
+            to = "sym:" + sym
         elif typ in (R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX) and sym in GOT:
             to = "got:" + sym
         elif typ == R_X86_64_PC32 and sym in CAPTURES:
@@ -150,8 +156,8 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, PREVIEW_ENTER]
-                            + [sym for sym, _ in ROW_SLOTS],
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, PREVIEW_ENTER, RETRY_SLOT[0]]
+                            + [sym for sym, _ in ROW_SLOTS] + sorted(SYM),
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
              "scope": {"symbol": ESM_INSTANCE},
@@ -172,6 +178,9 @@ def rule_set():
                "scope": {"symbol": sym, "match": "start"}, "patched": "refuse",
                "forms": [{"find": find, "span": [0, 10], "replace": f"be{i:02x}000000 e9{{rel:blob:qs+play}}"}]}
               for i, (sym, find) in enumerate(ROW_SLOTS)),
+            {"name": f"retry: {RETRY_SLOT[0]} (play's one-shot timer slot) -> jmp retry",
+             "scope": {"symbol": RETRY_SLOT[0], "match": "start"}, "patched": "refuse",
+             "forms": [{"find": RETRY_SLOT[1], "span": [0, 5], "replace": "e9{rel:blob:qs+retry}"}]},
             {"name": "preview start goes through the blob (ESPreviewSound::enter: playSoundCollection -> preview_play), which plays a tapped USB sound once and otherwise tail-jumps to the stock playSoundCollection; the honk path (ESHornSound::enter -> playHorn) is untouched",
              "scope": {"symbol": PREVIEW_ENTER}, "patched": "refuse",
              "forms": [{"find": f"baffffffff 488bb048010000 4889ef e8{plt(PLAY_SOUND_COLLECTION)}",
