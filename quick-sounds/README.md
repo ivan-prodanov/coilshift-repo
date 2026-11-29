@@ -4,9 +4,9 @@ A speaker button in the touchscreen's top bar. Tap it and a dropdown lists the s
 stick's `Boombox` folder; tap one and it plays **once on the outside speaker only**, at full volume, in
 any gear. The horn, the Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 
-> **Status: 1.0.2 built and offline-verified on 2026.38.6 (2026-11-29).** 1.0.0 and 1.0.1 were
-> published 2026-11-29 and tested parked. Results: the menu works. The sound played on the cabin
-> speakers at the media volume and only faintly outside; 1.0.2 plays it outside only.
+> **Status: 1.0.3 built and offline-verified on 2026.38.6 (2026-11-29).** 1.0.0, 1.0.1 and 1.0.2 were
+> published 2026-11-29 and tested parked. 1.0.2 plays outside only; the owner found it louder but far
+> from the megaphone. 1.0.3 adds a loudness chain to the pipeline (measured +5.7 to +10 dB).
 > Durable form only: CoilShift package `io.github.ivan-prodanov.quick-sounds` (byte rules, role
 > `browser-ui`, `live: restart`: the status bar is built when the UI starts, so the button shows after
 > the next touchscreen restart). There is no `.sh` live patcher.
@@ -27,7 +27,22 @@ any gear. The horn, the Horn/Lock/Boombox sound settings and Replace Horn are no
 - **A tap.** The file plays once, **outside only**, through Tesla's outside-only sound player (the one
   the fart, lock and Summon sounds use), at Tesla's maximum outside level (0 dB; the megaphone tops out
   at -5 dB). Nothing goes to the cabin speakers, and the media volume doesn't matter. The dropdown
-  closes. A tap while a sound plays replaces it at once.
+  closes. A tap while a sound plays replaces it at once. Sounds stop after 15 s at most: audiod's
+  built-in auto-stop for the fart, lock and phone-left-behind streams.
+- **Loudness.** On the car, while a menu sound plays, `audioctl stream-dump` shows:
+  - `fart` with `ROLE_MEGAPHONE` on `SINK_DEV_MEDIA1`, exactly like the megaphone stream;
+  - `sink_volume.exterior` 0 dB, the top. The megaphone runs at -5, then -25 dB.
+
+  The megaphone still sounds louder because a processed mic voice is dense. So the pipeline processes
+  the file:
+  - `audiocheblimit` high-pass at 150 Hz: bass the small horn speaker can't play only eats headroom;
+  - `audiodynamic` 5:1 soft-knee compressor above -24 dBFS;
+  - `volume` x8 (+18 dB);
+  - `rglimiter` soft limit, so peaks don't hard-clip.
+
+  Measured on the car's own GStreamer with `level`, average loudness rose from -8.8 to -3.1 dBFS on
+  Bruh, -9.7 to -1.6 on Dixie, and -14.4 to -4.2 on SadTrombone. Every element is present on the car
+  (GStreamer 1.26.5).
 - **Gears.** In gear the outside sound player is gated by `inDrivingGear`. On this car the installed
   **fart-in-drive** package (its gate 3) lifts that, so menu sounds play while driving too. Without it,
   they play only in Park.

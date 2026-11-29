@@ -439,8 +439,13 @@ qs_data:
 .Lrow_style:            .asciz "ProfileDropdown/FooterButton; LabelPadding:-30,0,0,0;"
 .Lprop_pending:         .asciz "qsPendingUsbSound"
 /* FartSoundPlayer::getCommand()'s own pipeline (alsasink device "fart" = the exterior PES node), with
- * the path quoted because Tesla allows spaces in USB sound names */
-.Lfart_cmd:             .asciz "gst-launch-1.0 filesrc location=\"%1\" ! queue ! decodebin ! audioconvert ! audioresample ! alsasink device=\"fart\""
+ * the path quoted because Tesla allows spaces in USB sound names, plus a loudness chain: the car
+ * already gives this stream the top exterior level (sink_volume.exterior 0 dB; the megaphone runs at
+ * -5/-25 dB and still sounds louder, because a mic voice is dense), so the signal is the lever.
+ * High-pass at 150 Hz (bass the small horn speaker can't play only eats headroom), 5:1 compressor
+ * above -24 dBFS, +18 dB make-up gain, then rglimiter's soft limit so peaks don't hard-clip.
+ * Measured on the car: +5.7 dB average loudness on Bruh, +8 on Dixie, +10 on SadTrombone. */
+.Lfart_cmd:             .asciz "gst-launch-1.0 filesrc location=\"%1\" ! queue ! decodebin ! audioconvert ! audio/x-raw,format=F32LE ! audiocheblimit mode=high-pass cutoff=150 poles=4 ! audiodynamic characteristics=soft-knee mode=compressor threshold=0.0625 ratio=0.2 ! volume volume=8 ! rglimiter ! audioconvert ! audioresample ! alsasink device=\"fart\""
 .Lempty:                .asciz ""
 .Lsig_tapped:           .asciz "2tapped(ControlBase*)"
 .Lusb_keys:             .ascii "USB0\0USB1\0USB2\0USB3\0USB4\0"

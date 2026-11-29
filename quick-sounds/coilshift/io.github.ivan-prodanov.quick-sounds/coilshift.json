@@ -1,7 +1,7 @@
 {
     "schema": 1,
     "id": "io.github.ivan-prodanov.quick-sounds",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "sdk": ">=1.0 <2",
     "title": "Quick Sounds",
     "summary": "A speaker button in the top bar lists the sounds in your USB stick's Boombox folder; tap one to play it once, loud, outside only. In gear it needs Fart in Drive. Horn and Boombox settings stay as they are. Shows after the next touchscreen restart.",

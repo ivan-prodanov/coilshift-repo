@@ -360,6 +360,14 @@ def check_play(elf, orig, path, host_va, entries, strings):
     cmd = [x for x in strings if x.startswith("gst-launch-1.0 ")]
     check(len(cmd) == 1 and 'alsasink device="fart"' in cmd[0] and 'location="%1"' in cmd[0],
           "the command is Tesla's fart pipeline (alsasink device=\"fart\") with the path quoted")
+    # Loudness (owner 2026-11-29: "external speaker volume maxing"): the car already gives this stream
+    # the top exterior level (sink_volume.exterior 0 dB, the megaphone gets -5/-25), so the signal is the
+    # lever: high-pass for the small horn speaker, compress, make up gain, soft-limit. Measured on the car:
+    # +5.7..+10 dB average loudness. Every element was checked present on the car (GStreamer 1.26.5).
+    stages = ["audiocheblimit mode=high-pass", "audiodynamic", "mode=compressor", "volume volume=", "rglimiter"]
+    check(len(cmd) == 1 and all(x in cmd[0] for x in stages) and
+          cmd[0].index("rglimiter") > cmd[0].index("volume volume=") > cmd[0].index("audiodynamic"),
+          "the command maximises loudness: high-pass, compressor, gain, then a limiter (in that order)")
     for want in ["2tapped(ControlBase*)", "qsPendingUsbSound"] + \
             ["1" + re.sub(r"^_ZN19TcpdumpDropDownMenu\d+", "", s)[:-2] + "()" for s in ROW_SLOTS]:
         check(want in strings, f"the blob carries the string {want!r}")
