@@ -1,14 +1,30 @@
 {
     "schema": 1,
     "id": "io.github.ivan-prodanov.quick-sounds",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "sdk": ">=1.0 <2",
     "title": "Quick Sounds",
-    "summary": "A speaker button in the top bar lists the sounds in your USB stick's Boombox folder; tap one to play it once, loud, outside only. In gear it needs Fart in Drive. Horn and Boombox settings stay as they are. Shows after the next touchscreen restart.",
+    "summary": "Top-bar speaker button: Megaphone and Music outside toggles, a Fart and your USB Boombox sounds, loud and outside only (in gear with Fart in Drive). Megaphone gets louder everywhere. Shows after the next touchscreen restart.",
     "capabilities": [
-        "byte_rules:browser-ui"
+        "byte_rules:browser-ui",
+        "overlay"
     ],
     "byte_rules": [
         "rules/quick_sounds.json"
-    ]
+    ],
+    "hooks": {
+        "apply": [
+            {
+                "id": "apply",
+                "run": "hooks/apply.sh",
+                "rerun": "in-place",
+                "phase": "late",
+                "timeout": 60
+            }
+        ],
+        "remove": {
+            "run": "hooks/remove.sh",
+            "timeout": 60
+        }
+    }
 }

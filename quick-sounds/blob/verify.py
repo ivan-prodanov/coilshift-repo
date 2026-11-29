@@ -62,11 +62,27 @@ ALLOWED = {
     "plt:_ZNK7QString3argERKS_iRK5QChar",
     "plt:_ZN22ExternalSpeakerManager25setExternalSpeakerDbValueEd",
     "sym:_ZN15FartSoundPlayer10getCommandEv+0x7",  # the trampoline's way back into the stock getCommand
+    # 1.0.4: Megaphone and Music-outside toggles (Tesla's own state machine), Fart through the chain
+    "plt:_ZN22ExternalSpeakerManager14startMegaphoneEv",
+    "plt:_ZN22ExternalSpeakerManager13stopMegaphoneEv",
+    "plt:_ZN22ExternalSpeakerManager14inPreviewStateEv",
+    "plt:_ZN22ExternalSpeakerManager11stopPreviewEv",
+    "plt:_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+    "plt:_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
+    "plt:_ZN7QString7replaceERKS_S1_N2Qt15CaseSensitivityE",
+    "got:GUI_megaphoneActive",
 }
 FART_GET_COMMAND = "_ZN15FartSoundPlayer10getCommandEv"
 FART_PLAYER_TYPE = 5   # ExternalSpeakerManager::SoundPlayerType of the fart player (FartModeManager::playExternalFart)
 # No longer patched since the outside-only rework: must be Tesla's bytes again.
-STOCK_AGAIN = ["_ZN14ESPreviewSound5enterEv", "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv"]
+STOCK_AGAIN = ["_ZN14ESPreviewSound5enterEv"]
+REFRESH_SLOT = "_ZN19TcpdumpDropDownMenu9dumpTraceEv"  # first bytes become `jmp menu_refresh` (stateChanged)
+MEGAPHONE_SCRIPT = os.path.join(ROOT, "quick-sounds", "coilshift", "io.github.ivan-prodanov.quick-sounds", "bin", "megaphone")
+TESLA_MEGAPHONE = os.path.join(os.path.dirname(DEFAULT_LIB), "..", "..", "..", "..", "usr", "bin", "megaphone")
+CHAIN = ("audiocheblimit mode=high-pass cutoff=150 poles=4 ! audiodynamic characteristics=soft-knee "
+         "mode=compressor threshold=0.0625 ratio=0.2 ! volume volume=8 ! rglimiter")
+# The live mic gets less make-up gain (x4, +12 dB): more risks feedback through an open window.
+MEGAPHONE_CHAIN = CHAIN.replace("volume volume=8", "volume volume=4")
 
 # Owner ruling 2026-11-29 ("Leave horn path alone"): everything a honk runs stays Tesla's bytes.
 HONK_PATH = [
@@ -86,6 +102,9 @@ ROW_SLOTS = [  # row i's tapped() -> slot i, whose first bytes become `mov esi,i
     "_ZN19TcpdumpDropDownMenu29startStopVariableTouchCaptureEv",
     "_ZN19TcpdumpDropDownMenu17togglePerfReadoutEv",
     "_ZN19TcpdumpDropDownMenu17frameMeterTopLeftEv",
+    "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv",
+    "_ZN19TcpdumpDropDownMenu21frameMeterBottomRightEv",
+    "_ZN19TcpdumpDropDownMenu15frameMeterCloseEv",
 ]
 # The only memory the blob writes outside its own stack frame (AT&T operands):
 STORES_ALLOWED = {
@@ -324,8 +343,9 @@ def check_blob(elf, path, rules, caps):
     fstart = host_va + lay.get("fart_command", -1)
     fins = [x for x in insns if fstart <= x[0] < host_va + next((v for v in ends if v > lay.get("fart_command", 0)), 0)]
     lvl = [j for j, x in enumerate(fins) if x[1].startswith("call") and branch_target(x[2]) == dbv]
-    check(len(lvl) == 1 and any(x[1] in ("xorps", "pxor", "xorpd") and x[2] == "%xmm0, %xmm0" for x in fins[max(0, lvl[0] - 3):lvl[0]]),
-          "fart_command sets the outside level to 0 dB (Tesla's cap) for a menu sound")
+    check(len(lvl) >= 1 and all(any(x[1] in ("xorps", "pxor", "xorpd") and x[2] == "%xmm0, %xmm0"
+                                    for x in fins[max(0, j - 3):j]) for j in lvl),
+          "fart_command sets the outside level to 0 dB (Tesla's cap) for a menu sound (every call)")
     check(host_va + entries.get("menu_refresh", -1) in internal_calls, "update refreshes the dropdown rows (calls menu_refresh)")
     data = bytes.fromhex(blob["hex"])[code_end - host_va:]
     return host_va, entries, [x.decode() for x in data.split(b"\0") if x]
@@ -368,6 +388,39 @@ def check_play(elf, orig, path, host_va, entries, strings):
     check(len(cmd) == 1 and all(x in cmd[0] for x in stages) and
           cmd[0].index("rglimiter") > cmd[0].index("volume volume=") > cmd[0].index("audiodynamic"),
           "the command maximises loudness: high-pass, compressor, gain, then a limiter (in that order)")
+    va, _ = elf.by_name[REFRESH_SLOT]
+    first = disasm(path, va, va + 5)
+    check(bool(first) and first[0][1] == "jmp" and branch_target(first[0][2]) == host_va + entries.get("menu_refresh", -1),
+          f"refresh: {REFRESH_SLOT} starts with jmp menu_refresh (the toggles' labels follow stateChanged)")
+    # the fart row: Tesla's own fart command (an internal call to the trampoline) with the chain spliced in
+    lay = gen.layout()
+    tramp = [ins[k - 3][0] for k in back] if back else []
+    fstart = host_va + lay.get("fart_command", -1)
+    fend = host_va + min([v for v in lay.values() if v > lay.get("fart_command", 1 << 30)] + [code_end - host_va])
+    fcalls = [branch_target(x[2]) for x in ins if fstart <= x[0] < fend and x[1].startswith("call")]
+    check(bool(tramp) and tramp[0] in fcalls, "fart row: fart_command calls Tesla's own getCommand (through the trampoline)")
+    check(elf.plt_of["_ZN7QString7replaceERKS_S1_N2Qt15CaseSensitivityE"] in fcalls,
+          "fart row: the chain is spliced into Tesla's fart command with QString::replace")
+    check(" ! audioconvert ! audioresample ! " in strings and
+          " ! audioconvert ! audio/x-raw,format=F32LE ! " + CHAIN + " ! audioconvert ! audioresample ! " in strings,
+          "fart row: replace(' ! audioconvert ! audioresample ! ', the same chain as the USB rows)")
+    check(len(cmd) == 1 and CHAIN in cmd[0], "USB rows: the command carries the same chain")
+    for want in ["Megaphone", "Stop megaphone", "Music outside", "Stop music outside", "Fart", "BoomBox", "2stateChanged()", "1dumpTrace()"]:
+        check(want in strings, f"the blob carries the string {want!r}")
+    pc = {branch_target(x[2]) for x in ins if host_va + lay.get("play", -1) <= x[0] < host_va + min(
+        [v for v in lay.values() if v > lay.get("play", 1 << 30)] + [code_end - host_va]) and x[1].startswith("call")}
+    for fn in ("_ZN22ExternalSpeakerManager14startMegaphoneEv", "_ZN22ExternalSpeakerManager13stopMegaphoneEv",
+               "_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+               "_ZN22ExternalSpeakerManager11stopPreviewEv"):
+        check(elf.plt_of[fn] in pc, f"play calls Tesla's {fn} (the toggles)")
+    # the megaphone overlay: Tesla's script with the chain inserted before its final convert/queue/sink
+    ok = os.path.exists(MEGAPHONE_SCRIPT) and os.path.exists(TESLA_MEGAPHONE)
+    if ok:
+        mine, tesla = open(MEGAPHONE_SCRIPT).read(), open(TESLA_MEGAPHONE).read()
+        tail = "    ! audioconvert \\\n    ! queue \\\n    ! alsasink sync=false device=megaphone"
+        ok = tail in tesla and mine == tesla.replace(tail, "    ! audioconvert \\\n    ! audio/x-raw,format=F32LE \\\n"
+            + "".join(f"    ! {x.strip()} \\\n" for x in MEGAPHONE_CHAIN.split("!")) + tail)
+    check(ok, "megaphone overlay = Tesla's /usr/bin/megaphone + the (gentler) chain before its final sink")
     for want in ["2tapped(ControlBase*)", "qsPendingUsbSound"] + \
             ["1" + re.sub(r"^_ZN19TcpdumpDropDownMenu\d+", "", s)[:-2] + "()" for s in ROW_SLOTS]:
         check(want in strings, f"the blob carries the string {want!r}")

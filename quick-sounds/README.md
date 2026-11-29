@@ -1,12 +1,18 @@
 # quick-sounds
 
-A speaker button in the touchscreen's top bar. Tap it and a dropdown lists the sounds in the USB
-stick's `Boombox` folder; tap one and it plays **once on the outside speaker only**, at full volume, in
-any gear. The horn, the Horn/Lock/Boombox sound settings and Replace Horn are not changed.
+A speaker button in the touchscreen's top bar. Its dropdown holds:
+- **Megaphone**, a toggle;
+- **Music outside**, a toggle;
+- **Fart**;
+- your USB `Boombox` sounds.
 
-> **Status: 1.0.3 built and offline-verified on 2026.38.6 (2026-11-29).** 1.0.0, 1.0.1 and 1.0.2 were
-> published 2026-11-29 and tested parked. 1.0.2 plays outside only; the owner found it louder but far
-> from the megaphone. 1.0.3 adds a loudness chain to the pipeline (measured +5.7 to +10 dB).
+Sounds play **once on the outside speaker only**, at full volume, in any gear, through a loudness chain.
+The megaphone gets the same chain everywhere. The horn, the Horn/Lock/Boombox sound settings and Replace
+Horn are not changed.
+
+> **Status: 1.0.4 built and offline-verified on 2026.38.6 (2026-11-30).**
+> - 1.0.0 to 1.0.3 were published 2026-11-29 and tested parked; the owner calls 1.0.3's loudness perfect.
+> - 1.0.4 adds the Megaphone, Music outside and Fart rows, and the megaphone overlay.
 > Durable form only: CoilShift package `io.github.ivan-prodanov.quick-sounds` (byte rules, role
 > `browser-ui`, `live: restart`: the status bar is built when the UI starts, so the button shows after
 > the next touchscreen restart). There is no `.sh` live patcher.
@@ -15,8 +21,26 @@ any gear. The horn, the Horn/Lock/Boombox sound settings and Replace Horn are no
 ## Behaviour
 
 - **Icon.** Tesla's own speaker glyph (`volume/speaker_icon.png`), placed among the status icons
-  between the bug-report icon and the network icons. It shows while Tesla lists at least one USB
-  Boombox sound and hides otherwise (no stick, empty folder).
+  between the bug-report icon and the network icons. It shows whenever the speaker manager exists:
+  Megaphone, Music outside and Fart need no USB stick.
+- **Megaphone** (row 0) calls Tesla's own `startMegaphone()` / `stopMegaphone()`, the Boombox screen's
+  calls: the mic opens, media pauses, and it stops cleanly.
+  - The row reads "Stop megaphone" while `GUI_megaphoneActive` is set.
+  - The package overlays Tesla's `/usr/bin/megaphone` (a `gst-launch` pipeline from `pcm.megaphone_voice`
+    through its echo, reverb and pitch to the `megaphone` node) with a copy that adds the loudness chain
+    before the sink, with gentler gain (`volume` x4) for a live mic.
+  - The CoilShift daemon binds it (`PUT /v1/overlays/megaphone`), keeps Tesla's pristine copy, and
+    reverts on remove. Escalator's `restart-megaphone` execs the script afresh at each start, so the
+    Toybox megaphone gets the chain too (owner: "yes everywhere").
+- **Music outside** (row 1) is Tesla's own Boombox music mode: `previewSoundCollection(BoomBox)`
+  (looping CurrentMedia, what the Boombox screen's own button previews) and `stopPreview()`.
+  - The row reads "Stop music outside" while the speaker is in a preview state other than the megaphone.
+  - It does not go through the chain yet: Tesla's music isn't a pipeline we run, so that needs a live
+    capture (a follow-up).
+- **Fart** (row 2) plays through the fart player with `qsPendingUsbSound` = 0x100: `fart_command` calls
+  Tesla's own `getCommand()` (its saved or random fart), then splices the chain in with
+  `QString::replace(" ! audioconvert ! audioresample ! ", " ! audioconvert ! audio/x-raw,format=F32LE !
+  <chain> ! audioconvert ! audioresample ! ")`, and sets 0 dB. Emissions and wheel farts stay stock.
 - **Dropdown.** It opens like the profile menu, from the icon toward the middle of the screen. There is
   one row per sound, labelled with the file name without its extension, in the order Tesla lists them.
   Rows follow the stick live: a USB rescan relabels them in place.
@@ -71,6 +95,8 @@ the blob to 3320 bytes, Ghidra's size for that function; `.dynsym` says 4037, wh
 | skip SystemLoad | `StatusBar::StatusBar` | `call operator new` → `jmp short` over the SystemLoad item's new, constructor and `addStatusItem` |
 | init | `TcpdumpDropDownMenu::initUIMLLayout()` | first bytes → `jmp menu_init` |
 | row 0..4 | the slots `startAutoStopVariableTcpdump`, `startStopVariableTcpdump`, `startStopVariableTouchCapture`, `togglePerfReadout`, `frameMeterTopLeft` | first bytes → `mov esi, i; jmp play` |
+| refresh | `TcpdumpDropDownMenu::dumpTrace()` | first bytes → `jmp menu_refresh` (connected to the manager's `stateChanged()`, so the toggles' labels follow) |
+| rows 5..7 | the slots `frameMeterBottomLeft`, `frameMeterBottomRight`, `frameMeterClose` | first bytes → `mov esi, i; jmp play` |
 | fart hook | `FartSoundPlayer::getCommand()` | its first 7 bytes (`push r15; push r14; mov r15,rdi`) → `jmp fart_command; nop; nop` |
 
 Blob entries: `update` +0x0, `menu_init` +0xa5, `menu_refresh` +0x1a9, `play` +0x239,

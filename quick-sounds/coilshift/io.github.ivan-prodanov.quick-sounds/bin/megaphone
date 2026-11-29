@@ -1,0 +1,25 @@
+#!/bin/bash
+
+export PIPEWIRE_RUNTIME_DIR=/var/run/pipewire
+export PIPEWIRE_CONFIG_NAME=client.conf
+
+exec gst-launch-1.0 \
+    alsasrc device=pcm.megaphone_voice \
+    ! volume volume=2 \
+    ! queue \
+    ! audio/x-raw,rate=48000,channels=1,width=16,format=S16LE \
+    ! audioconvert \
+    ! audiochebband lower-frequency=0.0 upper-frequency=48000.0 poles=4 ripple=0.0 \
+    ! audioecho delay=25000000 intensity=0.8 feedback=0.2 \
+    ! audiodynamic ratio=2.0 threshold=0.8 \
+    ! freeverb room-size=0.6 damping=0 level=0.2 \
+    ! pitch pitch=0.79 \
+    ! audioconvert \
+    ! audio/x-raw,format=F32LE \
+    ! audiocheblimit mode=high-pass cutoff=150 poles=4 \
+    ! audiodynamic characteristics=soft-knee mode=compressor threshold=0.0625 ratio=0.2 \
+    ! volume volume=4 \
+    ! rglimiter \
+    ! audioconvert \
+    ! queue \
+    ! alsasink sync=false device=megaphone
