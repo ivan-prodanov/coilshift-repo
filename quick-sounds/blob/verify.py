@@ -47,10 +47,8 @@ ALLOWED = {
     "plt:_ZNK9QFileInfo16completeBaseNameEv",
     "plt:_ZN10ButtonView8setLabelERK7QString",
     "plt:_ZN11DisplayView8setStyleERK7QString",
-    # Task 3: a tap arms the pending sound and starts Tesla's preview; the preview start plays it
-    "plt:_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
-    "plt:_ZN22ExternalSpeakerManager11stopPreviewEv",
-    "plt:_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
+    # Task 3 (owner ruling 2026-11-29 "outside only"): a tap stops every PES sound player, arms the
+    # pending sound and plays through the fart player, whose getCommand() is hooked
     "plt:_ZN14DisclosureView7dismissEv",
     "plt:_ZNK7QObject8propertyEPKc",
     "plt:_ZN7QObject11setPropertyEPKcRK8QVariant",
@@ -58,20 +56,17 @@ ALLOWED = {
     "plt:_ZN8QVariantD2Ev",
     "plt:_ZNK8QVariant5toIntEPb",
     "plt:_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
-    "plt:_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
-    "plt:_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
-    "plt:_ZN22ExternalSpeakerManager18idForExternalSoundEPK13ExternalSound",
-    "plt:_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb",
-    "got:GUI_externalSpeakerMediaActive",  # runtime "outside media playing" flag Tesla sets on every play
     "plt:_ZNK13ExternalSound17getCurrentSoundIDEv",
-    "plt:_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
-    "plt:_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",  # stock preview
-    # Review fix C1: a tap while the speaker is busy stops what plays and retries once
-    "sym:_ZN22ExternalSpeakerManager13inNormalStateEv",  # no PLT stub: a direct call
-    "plt:_ZN22ExternalSpeakerManager14inPreviewStateEv",
+    "plt:_ZN22ExternalSpeakerManager19stopAllSoundPlayersEv",
+    "plt:_ZN22ExternalSpeakerManager17playSoundFromTypeENS_15SoundPlayerTypeE",
+    "plt:_ZNK7QString3argERKS_iRK5QChar",
+    "plt:_ZN22ExternalSpeakerManager25setExternalSpeakerDbValueEd",
+    "sym:_ZN15FartSoundPlayer10getCommandEv+0x7",  # the trampoline's way back into the stock getCommand
 }
-IN_NORMAL_STATE = "sym:_ZN22ExternalSpeakerManager13inNormalStateEv"
-RETRY_SLOT = "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv"  # first bytes become `jmp qs+retry`
+FART_GET_COMMAND = "_ZN15FartSoundPlayer10getCommandEv"
+FART_PLAYER_TYPE = 5   # ExternalSpeakerManager::SoundPlayerType of the fart player (FartModeManager::playExternalFart)
+# No longer patched since the outside-only rework: must be Tesla's bytes again.
+STOCK_AGAIN = ["_ZN14ESPreviewSound5enterEv", "_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv"]
 
 # Owner ruling 2026-11-29 ("Leave horn path alone"): everything a honk runs stays Tesla's bytes.
 HONK_PATH = [
@@ -85,7 +80,6 @@ HONK_PATH = [
     "_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
     "_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
 ]
-PREVIEW_ENTER = "_ZN14ESPreviewSound5enterEv"
 ROW_SLOTS = [  # row i's tapped() -> slot i, whose first bytes become `mov esi,i; jmp qs+play`
     "_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv",
     "_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv",
@@ -97,9 +91,7 @@ ROW_SLOTS = [  # row i's tapped() -> slot i, whose first bytes become `mov esi,i
 STORES_ALLOWED = {
     "(%rdi)",                 # lock dec of a QString's reference count
     "0x968(%rbx,%r12,8)",     # menu_init: the menu's row pointers
-    "0xb0(%rbx)",             # preview_play: the manager's playing-sound id, as tryPlayCurrentSource sets it
-    "0xa8(%rbx)",             # preview_play: the manager's "waiting for media confirmation" flag, likewise
-    "0x990(%rbx)",            # play/retry: the row waiting for its retry (a menu field the ctor zeroes)
+    "(%rcx)",                 # fart_command: the returned QString (the caller's sret slot), empty fallback
 }
 
 STATUSBAR_CTOR = "_ZN9StatusBarC2EP11DisplayView"
@@ -258,6 +250,9 @@ def name_of(elf, va, caps):
     for n, sh, v, z in elf.syms:
         if sh and v == va:
             return "sym:" + n
+    for n, sh, v, z in elf.syms:
+        if sh and z and v < va < v + z:
+            return f"sym:{n}+{va - v:#x}"
     return f"?{va:#x}"
 
 
@@ -299,30 +294,38 @@ def check_blob(elf, path, rules, caps):
         if "(" in dest and not mn.startswith(("call", "j", "cmp", "test", "push", "lea", "nop")) \
                 and "%rsp" not in dest and "%rip" not in dest:
             check(dest in STORES_ALLOWED, f"blob writes memory only where the design says: {mn} {ops}")
-    for name in ("menu_init", "menu_refresh", "play", "preview_play", "retry"):
+    for name in ("menu_init", "menu_refresh", "play", "fart_command"):
         check(name in entries, f"entry {name} exists")
-    check(IN_NORMAL_STATE in reached, "the blob asks inNormalState() before previewing")
-    qv, sp = (elf.plt_of["_ZN8QVariantC1Ei"], elf.plt_of["_ZN7QObject11setPropertyEPKcRK8QVariant"])
-    psc = elf.plt_of["_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection"]
-    for k, (va, mn, ops, _) in enumerate(insns):
-        if mn.startswith("call") and branch_target(ops) == psc:
-            after = insns[k + 1:k + 10]
-            cleared = any(after[j][1].startswith("call") and branch_target(after[j][2]) == qv
-                          and after[j - 1][1] == "xorl" and after[j - 1][2] == "%esi, %esi"
-                          and any(x[1].startswith("call") and branch_target(x[2]) == sp for x in after[j:])
-                          for j in range(1, len(after)))
-            check(cleared, f"{va:#x}: the arm is cleared (setProperty(QVariant(0))) right after previewSoundCollection")
     lay = gen.layout()
-    ends = sorted(v for v in lay.values())
-    start = lay.get("preview_play")
-    usb = lay.get("usb_count")
-    if start is None or usb is None:
-        check(False, "preview_play re-checks the row against usb_count (labels preview_play/usb_count exist)")
-    else:
-        stop = next((v for v in ends if v > start), code_end - host_va)
-        calls_in = {branch_target(o) for va, mn, o, _ in insns
-                    if host_va + start <= va < host_va + stop and mn.startswith("call")}
-        check(host_va + usb in calls_in, "preview_play re-checks the row against usb_count")
+    ends = sorted(set(lay.values()) | {code_end - host_va})
+
+    def calls_in(label):
+        start = lay.get(label)
+        if start is None:
+            return []
+        stop = next(v for v in ends if v > start)
+        return [(mn, o, branch_target(o)) for va, mn, o, _ in insns
+                if host_va + start <= va < host_va + stop and (mn.startswith("call") or mn == "movl")]
+    plt = elf.plt_of
+    sp = host_va + lay.get("set_pending", -1)
+    seq = [t for mn, o, t in calls_in("play") if mn.startswith("call")]
+    want = [plt["_ZN22ExternalSpeakerManager19stopAllSoundPlayersEv"], sp,
+            plt["_ZN22ExternalSpeakerManager17playSoundFromTypeENS_15SoundPlayerTypeE"], sp]
+    check(any(seq[i:i + 4] == want for i in range(len(seq))),
+          "play: stopAllSoundPlayers, arm, playSoundFromType, disarm, in that order (no arm outlives the call)")
+    pl = calls_in("play")
+    k = next((i for i, x in enumerate(pl) if x[2] == want[2]), None)
+    check(k is not None and k > 0 and pl[k - 1][0] == "movl" and pl[k - 1][1] == f"${FART_PLAYER_TYPE:#x}, %esi",
+          f"play: plays through SoundPlayerType {FART_PLAYER_TYPE} (the fart player)")
+    fc = [t for mn, o, t in calls_in("fart_command") if mn.startswith("call")]
+    check(host_va + lay.get("usb_count", -1) in fc, "fart_command re-checks the row against usb_count")
+    check(sp in fc, "fart_command consumes the arm (set_pending)")
+    dbv = plt["_ZN22ExternalSpeakerManager25setExternalSpeakerDbValueEd"]
+    fstart = host_va + lay.get("fart_command", -1)
+    fins = [x for x in insns if fstart <= x[0] < host_va + next((v for v in ends if v > lay.get("fart_command", 0)), 0)]
+    lvl = [j for j, x in enumerate(fins) if x[1].startswith("call") and branch_target(x[2]) == dbv]
+    check(len(lvl) == 1 and any(x[1] in ("xorps", "pxor", "xorpd") and x[2] == "%xmm0, %xmm0" for x in fins[max(0, lvl[0] - 3):lvl[0]]),
+          "fart_command sets the outside level to 0 dB (Tesla's cap) for a menu sound")
     check(host_va + entries.get("menu_refresh", -1) in internal_calls, "update refreshes the dropdown rows (calls menu_refresh)")
     data = bytes.fromhex(blob["hex"])[code_end - host_va:]
     return host_va, entries, [x.decode() for x in data.split(b"\0") if x]
@@ -332,24 +335,32 @@ def check_play(elf, orig, path, host_va, entries, strings):
     for sym in HONK_PATH:
         va, size = elf.by_name[sym]
         check(elf.read(va, size) == orig.read(va, size), f"honk path unchanged: {sym}")
-    va, size = elf.by_name[PREVIEW_ENTER]
-    psc = elf.plt_of["_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni"]
-    calls = [branch_target(o) for _, mn, o, _ in disasm(path, va, va + size) if mn.startswith("call")]
-    check(psc not in calls and host_va + entries.get("preview_play", -1) in calls,
-          "hook: ESPreviewSound::enter calls the blob's preview_play instead of playSoundCollection")
-    orig_calls = [branch_target(o) for _, mn, o, _ in disasm_bytes(orig, va, size) if mn.startswith("call")]
-    check(orig_calls.count(psc) == 1, "hook: stock ESPreviewSound::enter had exactly one playSoundCollection call")
+    for sym in STOCK_AGAIN:
+        va, size = elf.by_name[sym]
+        check(elf.read(va, size) == orig.read(va, size), f"stock again (no longer patched): {sym}")
     for i, sym in enumerate(ROW_SLOTS):
         va, _ = elf.by_name[sym]
         first = disasm(path, va, va + 10)
         ok = (len(first) >= 2 and first[0][1] == "movl" and first[0][2] == f"${i:#x}, %esi"
               and first[1][1] == "jmp" and branch_target(first[1][2]) == host_va + entries.get("play", -1))
         check(ok, f"row {i}: {sym} starts with mov ${i},%esi; jmp play")
-    va, _ = elf.by_name[RETRY_SLOT]
-    first = disasm(path, va, va + 5)
-    check(bool(first) and first[0][1] == "jmp" and branch_target(first[0][2]) == host_va + entries.get("retry", -1),
-          f"retry: {RETRY_SLOT} starts with jmp retry")
-    for want in ["2tapped(ControlBase*)", "Horn", "qsPendingUsbSound", "1frameMeterBottomLeft()"] + \
+    gva, _ = elf.by_name[FART_GET_COMMAND]
+    check(elf.read(gva + 5, 2) == b"\x90\x90" and orig.read(gva, 7) == bytes.fromhex("415741564989ff"),
+          "fart hook: getCommand's 7 replaced bytes were push r15; push r14; mov r15,rdi (now jmp + 2 nops)")
+    first = disasm(path, gva, gva + 5)
+    check(bool(first) and first[0][1] == "jmp" and branch_target(first[0][2]) == host_va + entries.get("fart_command", -1),
+          "fart hook: FartSoundPlayer::getCommand starts with jmp fart_command")
+    import gen
+    code_end = host_va + gen.layout()["qs_data"]
+    ins = disasm(path, host_va, code_end)
+    back = [k for k, x in enumerate(ins) if x[1] == "jmp" and branch_target(x[2]) == gva + 7]
+    check(len(back) == 1 and [(x[1], x[2]) for x in ins[back[0] - 3:back[0]]] ==
+          [("pushq", "%r15"), ("pushq", "%r14"), ("movq", "%rdi, %r15")],
+          "fart trampoline: the unarmed path replays the 7 bytes, then jumps to getCommand+7")
+    cmd = [x for x in strings if x.startswith("gst-launch-1.0 ")]
+    check(len(cmd) == 1 and 'alsasink device="fart"' in cmd[0] and 'location="%1"' in cmd[0],
+          "the command is Tesla's fart pipeline (alsasink device=\"fart\") with the path quoted")
+    for want in ["2tapped(ControlBase*)", "qsPendingUsbSound"] + \
             ["1" + re.sub(r"^_ZN19TcpdumpDropDownMenu\d+", "", s)[:-2] + "()" for s in ROW_SLOTS]:
         check(want in strings, f"the blob carries the string {want!r}")
 

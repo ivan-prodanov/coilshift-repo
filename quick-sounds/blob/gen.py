@@ -43,9 +43,6 @@ PLT = {
     "_ZNK9QFileInfo16completeBaseNameEv",
     "_ZN10ButtonView8setLabelERK7QString",
     "_ZN11DisplayView8setStyleERK7QString",
-    "_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
-    "_ZN22ExternalSpeakerManager11stopPreviewEv",
-    "_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
     "_ZN14DisclosureView7dismissEv",
     "_ZNK7QObject8propertyEPKc",
     "_ZN7QObject11setPropertyEPKcRK8QVariant",
@@ -53,24 +50,19 @@ PLT = {
     "_ZN8QVariantD2Ev",
     "_ZNK8QVariant5toIntEPb",
     "_ZNK22ExternalSpeakerManager14getSoundSourceERK7QString",
-    "_ZN22ExternalSpeakerManager23setCurrentPlayingSourceEPK23ExternalSoundCollection",
-    "_ZN22ExternalSpeakerManager17setCurrentSoundIDEi",
-    "_ZN22ExternalSpeakerManager18idForExternalSoundEPK13ExternalSound",
-    "_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb",
     "_ZNK13ExternalSound17getCurrentSoundIDEv",
-    "_ZN22ExternalSpeakerManager12playUSBAudioERK7QStringb",
-    "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni",
+    "_ZN22ExternalSpeakerManager19stopAllSoundPlayersEv",
+    "_ZN22ExternalSpeakerManager17playSoundFromTypeENS_15SoundPlayerTypeE",
+    "_ZNK7QString3argERKS_iRK5QChar",
+    "_ZN22ExternalSpeakerManager25setExternalSpeakerDbValueEd",
 }
-# Outside functions with no PLT stub (no stock caller): called directly through a sym: fixup.
-SYM = {"_ZN22ExternalSpeakerManager13inNormalStateEv"}
-PLT.add("_ZN22ExternalSpeakerManager14inPreviewStateEv")
-GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView",  # typeinfo, for the stock-style __dynamic_cast
-       "GUI_externalSpeakerMediaActive"}           # set on every play, as tryPlayCurrentSource does
+FART_GET_COMMAND = "_ZN15FartSoundPlayer10getCommandEv"
+FART_GET_COMMAND_HEAD = "415741564989ff"  # push r15; push r14; mov r15,rdi: replayed by fart_command
+# Direct jumps into defined functions (sym: fixups): the trampoline back into getCommand()+7.
+SYM = {FART_GET_COMMAND}
+GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView"}  # typeinfo, for the stock-style __dynamic_cast
 CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
-ENTRIES = ("update", "menu_init", "menu_refresh", "play", "retry", "preview_play")
-RETRY_SLOT = ("_ZN19TcpdumpDropDownMenu20frameMeterBottomLeftEv", "534889fbe8????????4889c7")
-PREVIEW_ENTER = "_ZN14ESPreviewSound5enterEv"
-PLAY_SOUND_COLLECTION = "_ZN22ExternalSpeakerManager19playSoundCollectionEPK23ExternalSoundCollectioni"
+ENTRIES = ("update", "menu_init", "menu_refresh", "play", "fart_command")
 # Row i's slot: its first bytes (a find, symbol-scoped) become `mov esi, i; jmp play` (10 bytes).
 ROW_SLOTS = [
     ("_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv", "534889fbe8????????4889c7"),
@@ -157,8 +149,8 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, PREVIEW_ENTER, RETRY_SLOT[0]]
-                            + [sym for sym, _ in ROW_SLOTS] + sorted(SYM),
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, FART_GET_COMMAND]
+                            + [sym for sym, _ in ROW_SLOTS],
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
              "scope": {"symbol": ESM_INSTANCE},
@@ -182,13 +174,9 @@ def rule_set():
                "scope": {"symbol": sym, "match": "start"}, "patched": "refuse",
                "forms": [{"find": find, "span": [0, 10], "replace": f"be{i:02x}000000 e9{{rel:blob:qs+play}}"}]}
               for i, (sym, find) in enumerate(ROW_SLOTS)),
-            {"name": f"retry: {RETRY_SLOT[0]} (play's one-shot timer slot) -> jmp retry",
-             "scope": {"symbol": RETRY_SLOT[0], "match": "start"}, "patched": "refuse",
-             "forms": [{"find": RETRY_SLOT[1], "span": [0, 5], "replace": "e9{rel:blob:qs+retry}"}]},
-            {"name": "preview start goes through the blob (ESPreviewSound::enter: playSoundCollection -> preview_play), which plays a tapped USB sound once and otherwise tail-jumps to the stock playSoundCollection; the honk path (ESHornSound::enter -> playHorn) is untouched",
-             "scope": {"symbol": PREVIEW_ENTER}, "patched": "refuse",
-             "forms": [{"find": f"baffffffff 488bb048010000 4889ef e8{plt(PLAY_SOUND_COLLECTION)}",
-                        "span": [15, 20], "replace": "e8{rel:blob:qs+preview_play}"}]},
+            {"name": "a menu sound plays through Tesla's outside-only fart player: FartSoundPlayer::getCommand()'s first 7 bytes -> jmp fart_command, which returns the fart pipeline for the tapped USB file when play armed it and otherwise replays these bytes and continues in the stock getCommand()",
+             "scope": {"symbol": FART_GET_COMMAND, "match": "start"}, "patched": "refuse",
+             "forms": [{"find": FART_GET_COMMAND_HEAD, "span": [0, 7], "replace": "e9{rel:blob:qs+fart_command} 9090"}]},
         ],
         "blobs": [blob()],
     }
