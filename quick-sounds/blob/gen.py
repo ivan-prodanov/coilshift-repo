@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble blob/qs.S and blob/qs2.S and write the Quick Sounds byte rule set.
+"""Assemble blob/qs.S and write the Quick Sounds byte rule set.
 
     python3 -I quick-sounds/blob/gen.py [--check]
 
@@ -15,7 +15,6 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "qs.S")
-SRC2 = os.path.join(HERE, "qs2.S")
 PKG = os.path.join(HERE, "..", "coilshift", "io.github.ivan-prodanov.quick-sounds")
 OUT = os.path.join(PKG, "rules", "quick_sounds.json")
 
@@ -63,20 +62,6 @@ PLT = {
     "_ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection",
     "_ZN22ExternalSpeakerManager18getSoundCollectionERK7QString",
     "_ZN7QString7replaceERKS_S1_N2Qt15CaseSensitivityE",
-    # 1.0.5, qs2: Music outside through the chain (the relay: one gst-launch-1.0 on an outside stream)
-    "_ZN5Audio17asyncStreamEnableERK7QStringS2_RKbRKNS_10StreamSinkEPvb",
-    "_ZN22ExternalSpeakerManager32releaseExternalSpeakerAfterSoundEv",
-    "_Znwm",
-    "_ZN8QProcessC1EP7QObject",
-    "_ZN19QProcessEnvironment17systemEnvironmentEv",
-    "_ZN19QProcessEnvironment6insertERK7QStringS2_",
-    "_ZN8QProcess21setProcessEnvironmentERK19QProcessEnvironment",
-    "_ZN19QProcessEnvironmentD1Ev",
-    "_ZN8QProcess5startERK7QString6QFlagsIN9QIODevice12OpenModeFlagEE",
-    "_ZNK8QProcess5stateEv",
-    "_ZN8QProcess4killEv",
-    "_ZN7QObject11deleteLaterEv",
-    "_ZN19TcpdumpDropDownMenu9dumpTraceEv",  # its first bytes are `jmp menu_refresh`: qs2 redraws the labels
 }
 FART_GET_COMMAND = "_ZN15FartSoundPlayer10getCommandEv"
 FART_GET_COMMAND_HEAD = "415741564989ff"  # push r15; push r14; mov r15,rdi: replayed by fart_command
@@ -85,11 +70,8 @@ SYM = {FART_GET_COMMAND}
 GOT = {"_ZTI10ButtonView", "_ZTI11DisplayView",  # typeinfo, for the stock-style __dynamic_cast
        "GUI_megaphoneActive"}                      # the Megaphone row's label and toggle
 CAPTURES = {"qs_esm": "$esm"}  # undefined symbols in qs.S that a locator site captures
-ENTRIES = ("update", "menu_refresh", "play", "fart_command")
-ENTRIES2 = ("menu_init", "music_toggle", "music_tick")
-# Row i's slot: its first bytes (a find, symbol-scoped) become `mov esi, i; jmp play` (10 bytes),
-# except row 1 (Music outside), whose first 5 become `jmp qs2+music_toggle`.
-MUSIC_ROW = 1
+ENTRIES = ("update", "menu_init", "menu_refresh", "play", "fart_command")
+# Row i's slot: its first bytes (a find, symbol-scoped) become `mov esi, i; jmp play` (10 bytes).
 ROW_SLOTS = [
     ("_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv", "534889fbe8????????4889c7"),
     ("_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv", "41554154beffffffff55"),
@@ -101,20 +83,17 @@ ROW_SLOTS = [
     ("_ZN19TcpdumpDropDownMenu15frameMeterCloseEv", "534889fbe8????????4889c7"),
 ]
 REFRESH_SLOT = ("_ZN19TcpdumpDropDownMenu9dumpTraceEv", "4155415455534883ec48")  # stateChanged -> menu_refresh
-MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"  # qs2's host
-MENU_INIT_SIZE = 2580  # Ghidra's size on 2026.38.6 (.dynsym says 2803): the smaller one, as for qs
+MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"
 MENU_INIT_PROLOGUE = "41564155beffffffff"  # push r14; push r13; mov esi,-1
-# The relay's 1 s tick: a menu slot only the stock initUIMLLayout connected (now qs2), so free.
-TICK_SLOT = ("_ZN19TcpdumpDropDownMenu17startStopFtracingEv", "41574156415541545553")
 
 R_X86_64_PC32, R_X86_64_PLT32 = 2, 4
 R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX = 9, 41, 42
 
 
-def assemble(src=SRC):
+def assemble():
     with tempfile.TemporaryDirectory() as tmp:
-        obj = os.path.join(tmp, "blob.o")
-        subprocess.run(["clang", "-target", "x86_64-linux-gnu", "-c", src, "-o", obj], check=True)
+        obj = os.path.join(tmp, "qs.o")
+        subprocess.run(["clang", "-target", "x86_64-linux-gnu", "-c", SRC, "-o", obj], check=True)
         return open(obj, "rb").read()
 
 
@@ -147,17 +126,17 @@ def parse(elf):
     return code, relocs, labels
 
 
-def layout(src=SRC):
-    """Offsets of a blob source's global labels: the entries and qs_data/qs2_data, where its strings begin."""
-    return {n: v for n, v in parse(assemble(src))[2].items() if not n.startswith(".")}
+def layout():
+    """Offsets of qs.S's global labels: the entries and qs_data, where its strings begin."""
+    return {n: v for n, v in parse(assemble())[2].items() if not n.startswith(".")}
 
 
-def blob(name="qs", src=SRC, host=HOST, host_size=HOST_SIZE, prologue=HOST_PROLOGUE, entries=ENTRIES):
-    code, relocs, labels = parse(assemble(src))
-    if len(code) > host_size:
-        sys.exit(f"blob {name} is {len(code)} bytes; {host} holds {host_size}")
-    if labels.get(entries[0]) != 0:
-        sys.exit(f"entry {entries[0]} must be at offset 0: the host's callers enter there")
+def blob():
+    code, relocs, labels = parse(assemble())
+    if len(code) > HOST_SIZE:
+        sys.exit(f"the blob is {len(code)} bytes; {HOST} holds {HOST_SIZE}")
+    if labels.get("update") != 0:
+        sys.exit("entry update must be at offset 0: the host's callers enter there")
     fixups = []
     for off, typ, sym, add in relocs:
         if typ in (R_X86_64_PLT32, R_X86_64_PC32) and sym in PLT:
@@ -171,13 +150,9 @@ def blob(name="qs", src=SRC, host=HOST, host_size=HOST_SIZE, prologue=HOST_PROLO
         else:
             sys.exit(f"unexpected relocation {typ} to {sym!r} at {off:#x}")
         fixups.append({"at": off, "kind": "pc32", "to": to, "addend": add})
-    return {"name": name, "hex": code.hex(), "place": "symbol_start", "symbol": host,
-            "prologue": prologue, "fixups": fixups,
-            "entries": {e: labels[e] for e in entries}}
-
-
-def blob2():
-    return blob("qs2", SRC2, MENU_INIT, MENU_INIT_SIZE, MENU_INIT_PROLOGUE, ENTRIES2)
+    return {"name": "qs", "hex": code.hex(), "place": "symbol_start", "symbol": HOST,
+            "prologue": HOST_PROLOGUE, "fixups": fixups,
+            "entries": {e: labels[e] for e in ENTRIES}}
 
 
 def rule_set():
@@ -186,8 +161,7 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, FART_GET_COMMAND, REFRESH_SLOT[0],
-                             TICK_SLOT[0]]
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, FART_GET_COMMAND, REFRESH_SLOT[0]]
                             + [sym for sym, _ in ROW_SLOTS],
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
@@ -205,19 +179,13 @@ def rule_set():
              "scope": {"symbol": STATUSBAR_CTOR}, "patched": "refuse",
              "forms": [{"find": f"488983e8080000 e8{plt(NEW)} 488bb338090000 4889c7 48890424 e8{plt(SYSLOAD_CTOR)} 488b3424 4889df e8{plt(ADD_ITEM)}",
                         "span": [7, 12], "replace": "eb22909090"}]},
-            {"name": "blob/qs2.S over TcpdumpDropDownMenu::initUIMLLayout: the dropdown's layout (menu_init, offset 0: debug buttons hidden, sound rows kept) and the Music outside relay",
-             "blob": "qs2"},
+            {"name": "the dropdown's layout goes through the blob (TcpdumpDropDownMenu::initUIMLLayout -> menu_init): debug buttons hidden, sound rows kept",
+             "scope": {"symbol": MENU_INIT, "match": "start"}, "patched": "refuse",
+             "forms": [{"find": MENU_INIT_PROLOGUE, "span": [0, 5], "replace": "e9{rel:blob:qs+menu_init}"}]},
             *({"name": f"row {i}: its slot {sym} -> mov esi,{i}; jmp play",
                "scope": {"symbol": sym, "match": "start"}, "patched": "refuse",
                "forms": [{"find": find, "span": [0, 10], "replace": f"be{i:02x}000000 e9{{rel:blob:qs+play}}"}]}
-              if i != MUSIC_ROW else
-              {"name": f"row {i} (Music outside): its slot {sym} -> jmp qs2's music_toggle",
-               "scope": {"symbol": sym, "match": "start"}, "patched": "refuse",
-               "forms": [{"find": find, "span": [0, 5], "replace": "e9{rel:blob:qs2+music_toggle}"}]}
               for i, (sym, find) in enumerate(ROW_SLOTS)),
-            {"name": f"the music relay's tick: {TICK_SLOT[0]} (connected only by the stock initUIMLLayout, now qs2) -> jmp qs2's music_tick",
-             "scope": {"symbol": TICK_SLOT[0], "match": "start"}, "patched": "refuse",
-             "forms": [{"find": TICK_SLOT[1], "span": [0, 5], "replace": "e9{rel:blob:qs2+music_tick}"}]},
             {"name": f"refresh: {REFRESH_SLOT[0]} (now reached only through moc, from the manager's stateChanged()) -> jmp menu_refresh, so the Megaphone and Music-outside labels follow the speaker state",
              "scope": {"symbol": REFRESH_SLOT[0], "match": "start"}, "patched": "refuse",
              "forms": [{"find": REFRESH_SLOT[1], "span": [0, 5], "replace": "e9{rel:blob:qs+menu_refresh}"}]},
@@ -225,7 +193,7 @@ def rule_set():
              "scope": {"symbol": FART_GET_COMMAND, "match": "start"}, "patched": "refuse",
              "forms": [{"find": FART_GET_COMMAND_HEAD, "span": [0, 7], "replace": "e9{rel:blob:qs+fart_command} 9090"}]},
         ],
-        "blobs": [blob(), blob2()],
+        "blobs": [blob()],
     }
 
 

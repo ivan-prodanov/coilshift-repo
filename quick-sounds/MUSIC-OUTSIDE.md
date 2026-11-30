@@ -4,8 +4,42 @@ Goal (owner): the menu's **Music outside** button plays whatever music is on, ou
 loudness chain as the menu sounds. 1.0.4 shipped the button as Tesla's own Boombox music mode, without
 the chain. Asked to "go deeper", then "Build it now".
 
-**Status: built in 1.0.5 (blob `qs2`), offline-verified, not car-tested, not published.** The car
-checks are M1-M8 in [README.md](README.md) § Car checks; M1-M3 are SSH-only and come before publishing.
+**Status: built and published as 1.0.5 (blob `qs2`), FAILED on the car, rolled back in 1.0.6 (= the 1.0.4
+code: Music outside is Tesla's Boombox music again, without the chain).** The rest of this file describes
+the 1.0.5 design as it was built. The code is in git history (coilshift-repo 47df68d).
+
+## What happened on the car (2026-11-30)
+
+- 1.0.5 installed and its code was live in QtCar (both blobs checked in `/proc/<pid>/mem`). The menu
+  opened and the UI ran for 70 minutes.
+- Tapping **Music outside** (with YouTube Music playing): the music stopped in the cabin, and QtCar
+  segfaulted about 0.7 s after the tap. That was crashloghelper's `SIGNAL:Segmentation fault (11)`;
+  a second crash followed 30 s later, probably on a second tap.
+- **Not found: where it crashed.** The log-cleanup mod empties `/var/log/*/current`, and the QtCar log
+  was gone before it was read. Suspects in the tap's path: `Audio::asyncStreamEnable` for
+  `tirefillassist`, the `QProcess` setup and `QProcess::start`. Tesla calls each of these the same way,
+  and the review found no ABI difference.
+- **The stream outlived the crash.** `audioctl stream-dump` afterwards showed `tirefillassist`, owner
+  `external-speaker-manager`, `enabled: 1`, `role: ROLE_MEGAPHONE`, `sink: SINK_EXTERIOR`,
+  `sink_dev: SINK_DEV_MEDIA1`, with `megaphone_active: 1` and `exterior_active: 1`. So audiod accepted
+  the request, and the role makes audiod treat it as a megaphone. The UI's `GUI_megaphoneActive` does not
+  follow audiod. A reboot of the car computer clears it.
+- **M1 failed over SSH.** `alsasrc device=pipewire:NODE=chromium-app` cannot open ("No such file or
+  directory"), with or without `PIPEWIRE_ALSA`, and so does plain `device=pipewire`, although the plugin
+  is installed and `pipewire-0` exists. So even without the crash, the relay could never have captured
+  anything.
+- **What does capture the music:** `pw-record --target chromium-app -P '{ stream.capture.sink=true }'`
+  records the sink's monitor (565 KB in 3 s). GStreamer has no `pipewiresrc` here.
+
+### What a working version needs
+
+- Capture through `pw-record`, not the ALSA plugin. That takes a pipe (`pw-record … - | gst-launch-1.0
+  fdsrc ! …`), so a shell. Run as a root CoilShift service, it avoids the UI sandbox question, with the
+  UI only flipping a switch.
+- Find the crash first: arm a car-side watcher that copies `/var/log/qtcar/current` the moment
+  crashloghelper logs a signal, then reproduce once.
+- Whether the stream's `ROLE_MEGAPHONE` matters is open: Tesla's fart stream has the same role and
+  works.
 
 ## How music reaches the speakers today (2026.38.6)
 
