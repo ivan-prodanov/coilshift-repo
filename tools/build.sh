@@ -232,7 +232,7 @@ fi
 
 if [ "$site" = 1 ]; then
     rm -rf "$root/site"
-    "$csdk" repo build --name "tesla-fw-patches" "$root/dist/public" "$root/site"
+    "$csdk" repo build --name "coilshift.plus" "$root/dist/public" "$root/site"
     # Which commit site/ came from, for tools/publish.sh: the commit taken when this build
     # started if the checkout was clean then and is unchanged now, "dirty" otherwise. In dist/,
     # so it is not published.
