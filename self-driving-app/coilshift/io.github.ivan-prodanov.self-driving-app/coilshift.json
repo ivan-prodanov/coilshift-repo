@@ -1,0 +1,14 @@
+{
+    "schema": 1,
+    "id": "io.github.ivan-prodanov.self-driving-app",
+    "version": "1.0.0",
+    "sdk": ">=1.0 <2",
+    "title": "Self-Driving App",
+    "summary": "Shows Tesla's Self-Driving app (FSD lessons, tutorial video, quiz) in the launcher outside the US, Canada, Mexico and Puerto Rico. It only shows information; driving is unchanged. Buying FSD in the app may not work outside North America. Requires restart.",
+    "capabilities": [
+        "byte_rules:browser-ui"
+    ],
+    "byte_rules": [
+        "rules/self_driving_app.json"
+    ]
+}

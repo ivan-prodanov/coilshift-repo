@@ -1,0 +1,14 @@
+{
+  "schema": 2,
+  "role": "browser-ui",
+  "live": "restart",
+  "sites": [
+    { "name": "Self-Driving app allowed everywhere: FsdAppManager::allowFsdAppDependencyChanged writes GUI_fsdAppAllowed=true (its VehicleUtils::hasFsdApp call, a Model 3/Y + HW4 + US/CA/MX/PR check reached through a .plt.got stub, so the rel32 is a wildcard, becomes mov eax,1) and skips Tesla's one-time pin of the app to the bottom bar (jne -> 2-byte nop)",
+      "scope": {"symbol": "_ZN13FsdAppManager28allowFsdAppDependencyChangedEv"},
+      "patched": "skip",
+      "forms": [{
+        "find":    "e8???????? 488b3d{rel:got:GUI_fsdAppAllowed} 488d742423 89c5 88442423 e8{rel:plt:_ZN14TypedDataValueI19BoolDataValueHolderE8setValueERKb} 4084ed 75??",
+        "replace": "b801000000 488b3d???????? 488d742423 89c5 88442423 e8???????? 4084ed 6690"
+      }] }
+  ]
+}
