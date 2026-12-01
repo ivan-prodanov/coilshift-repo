@@ -5,9 +5,10 @@ Puerto Rico. The app is a local web app (`/usr/tesla/UI/assets/web-apps/tesla.fs
 2026.38.6) with FSD (Supervised) lessons, the tutorial video, the FSD quiz, usage stats and
 Tesla's FSD subscription offer. It shows information only; nothing about driving changes.
 
-> **Status: built and offline-verified on 2026.38.6 (2026-12-01).** On the car, setting the
-> flag by hand (`GUI_fsdAppAllowed=true`) made the app appear and open (2026-12-01); the
-> package itself is not yet tried on the car. Durable form only: CoilShift package
+> **Status: ✅ verified on the car 2026-12-01 (1.0.0 on 2026.38.6).** With the flag set back to
+> false, the launcher hid the app. After installing 1.0.0 and CoilShift's UI restart,
+> `GUI_fsdAppAllowed` was true, the app was in the launcher and opened, the running UI mapped
+> the patched bytes at `0x39374ef`, and the bottom bar was unchanged. Durable form only: CoilShift package
 > `io.github.ivan-prodanov.self-driving-app` (byte rules, role `browser-ui`, `live: restart`).
 > 2026.8.6 has no Self-Driving app, so the rule set refuses there.
 
