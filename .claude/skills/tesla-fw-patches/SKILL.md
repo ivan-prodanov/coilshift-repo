@@ -76,7 +76,7 @@ right now.**
      `set-dvs`, ...). Our packages are `io.github.ivan-prodanov.*`.
    - **Getting one onto the car:** no signing. `tools/build.sh --site` → `tools/publish.sh`
      (pushes `site/` to `ivan-prodanov/coilshift-repo`, served at
-     `https://ivan-prodanov.github.io/coilshift-repo/`) → add the URL in CoilShift → install. This is an outward-facing
+     `https://coilshift.plus/`) → add the URL in CoilShift → install. This is an outward-facing
      publish, and it requires accepting Lupine's Package Author Agreement. **Never publish
      without the user's explicit go-ahead.** `netflix-cdm` is public by the user's decision
      (2026-11-20, CoilShift agreed); its payload is Google's Widevine CDM. It's ONLY FOR OLD

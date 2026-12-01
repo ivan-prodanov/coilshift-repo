@@ -6,7 +6,8 @@ patcher and a coilshift package (the durable form).
 
 This repository is **public** and also serves the built packages: the sources live on `main`,
 the CoilShift repository (`index.json` + `pool/`) on the `gh-pages` branch, which GitHub Pages
-serves at **`https://ivan-prodanov.github.io/coilshift-repo/`**. Add that URL in CoilShift.
+serves at **`https://coilshift.plus/`** (the custom domain; the old
+`https://ivan-prodanov.github.io/coilshift-repo/` redirects there). Add that URL in CoilShift.
 
 **Private settings stay out of git.** The car's VIN, SSH host and tailnet, the owner phone's
 key and the leak patterns live in `local.env` (gitignored; copy
@@ -77,8 +78,9 @@ from a repository listed in CoilShift, and the CoilShift server fetches that rep
 
 1. `tools/build.sh --site` writes `site/` (`index.json` + `pool/<sha256>`) from `dist/public/`.
 2. `tools/publish.sh` pushes exactly `site/` to this repo's `gh-pages` branch, which
-   GitHub Pages serves at **`https://ivan-prodanov.github.io/coilshift-repo/`** (live since
-   2026-11-20; served from `gh-pages` since the sources moved here). It refuses to push if
+   GitHub Pages serves at **`https://coilshift.plus/`** (live since 2026-11-20; served from
+   `gh-pages` since the sources moved here; custom domain since 2026-12-01, DNS at Namecheap,
+   and publish.sh keeps the branch's `CNAME` file). It refuses to push if
    `tools/leakscan.sh` finds the car's identifiers (local.env's `LEAK_PATTERN`), a tailnet
    address or a local path in `site/`. It also refuses unless `site/` was built from exactly
    the commit on `origin/main`, with nothing uncommitted or untracked: a publish replaces the

@@ -76,9 +76,12 @@ else
     gh repo clone "$repo" "$work" -- -q --branch "$branch" --single-branch 2>/dev/null
 fi
 
-# The branch holds exactly site/, plus .nojekyll so Pages serves every file as-is.
-rsync -a --delete --exclude .git --exclude .nojekyll "$site/" "$work/"
+# The branch holds exactly site/, plus .nojekyll so Pages serves every file as-is, plus the
+# CNAME file GitHub writes for the custom domain (coilshift.plus, set in the repo's Pages
+# settings): deleting it would drop the domain and leave the DNS records pointing at nothing.
+rsync -a --delete --exclude .git --exclude .nojekyll --exclude CNAME "$site/" "$work/"
 touch "$work/.nojekyll"
+if [ -s "$work/CNAME" ]; then url="https://$(tr -d '[:space:]' < "$work/CNAME")/"; fi
 
 git -C "$work" add -A
 if git -C "$work" diff --cached --quiet; then
