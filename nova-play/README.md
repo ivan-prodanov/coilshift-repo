@@ -110,7 +110,7 @@ checks:
 
 ## Status
 
-🧪 Built and offline-tested (2026-12-04). Not yet published or installed on the car.
+📦 Published 2026-12-04 (1.0.0), offline-tested. Not yet installed on the car.
 
 First check on the car:
 - the tile shows in the launcher and opens play.nova.bg;
