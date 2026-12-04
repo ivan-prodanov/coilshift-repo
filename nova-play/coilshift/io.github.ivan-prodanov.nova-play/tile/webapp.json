@@ -1,0 +1,34 @@
+{
+    "@ID@":
+    {
+        "title" : "Nova Play",
+        "url" : "https://play.nova.bg/",
+        "platforms" : [ "ice", "infoz", "krk2e" ],
+        "useBrowserDeepLink" : false,
+        "allowWebBrowserURLs" : false,
+        "allowedUrls" :
+        [
+            "^http[s]*://([^/]*\\.)?nova\\.bg/.*"
+            ,
+            "^http[s]*://([^/]*\\.)?fite\\.tv/.*"
+        ],
+        "showLoading" : true,
+        "iconImage" : "./icon_nova-play.png",
+        "buttonImage" : "./icon_nova-play.png",
+        "showInLauncher" : true,
+        "allowedWithBaseConnectivity" : true,
+        "allowInDrive" : true,
+        "canMaximizeAppWindow" : true,
+        "showAppWindowTopBar" : true,
+        "verticalOffsetForTopAppWindowBar" : 60,
+        "appWindowDefaultOpensToMaximized" : false,
+        "appWindowBackgroundColorDefinition" : "#151824 #151824 #151824",
+        "isBackgroundMainlyDark" : true,
+        "supportScrollWheelNavigation" : false,
+        "loadingTransitionMsBeforeShow" : 400,
+        "allowBackgroundAudioWhenDismissed" : true,
+        "zoom" : {
+            "default" : 0.0
+        }
+    }
+}

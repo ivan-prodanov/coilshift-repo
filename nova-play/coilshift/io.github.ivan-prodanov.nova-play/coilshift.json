@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "io.github.ivan-prodanov.nova-play",
+  "version": "1.0.0",
+  "sdk": ">=1.0 <2",
+  "title": "Nova Play",
+  "summary": "Nova Play (play.nova.bg) as a launcher tile that opens the site in its own app window, like CoilShift's YouTube tile. Sound keeps playing when you close the window or drive; video is audio-only while driving.",
+  "capabilities": [
+    "tile"
+  ],
+  "hooks": {
+    "apply": [
+      {
+        "id": "apply",
+        "run": "hooks/apply.sh",
+        "rerun": "in-place",
+        "phase": "late",
+        "timeout": 60,
+        "after": [
+          "dev.coilshift.coilshift"
+        ]
+      }
+    ]
+  }
+}
