@@ -9,6 +9,7 @@
     "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv",
     "_ZN15FartSoundPlayer10getCommandEv",
     "_ZN19TcpdumpDropDownMenu9dumpTraceEv",
+    "ExternalSpeakerMaxExternalDBMegaphone",
     "_ZN19TcpdumpDropDownMenu28startAutoStopVariableTcpdumpEv",
     "_ZN19TcpdumpDropDownMenu24startStopVariableTcpdumpEv",
     "_ZN19TcpdumpDropDownMenu29startStopVariableTouchCaptureEv",
@@ -280,6 +281,23 @@
             7
           ],
           "replace": "e9{rel:blob:qs+fart_command} 9090"
+        }
+      ]
+    },
+    {
+      "name": "the megaphone tops out at 0 dB, as the menu sounds, not -5 dB: the registration of ExternalSpeakerMaxExternalDBMegaphone (\"externalsounds/max_external_db_megaphone\", env 1, not read from settings.conf on a fused car) loads its default -5.0 from a constant other code shares -> vxorps xmm0,xmm0,xmm0 (0.0) + a 4-byte nop; the constant stays",
+      "scope": {
+        "sections": "exec"
+      },
+      "patched": "refuse",
+      "forms": [
+        {
+          "find": "488d3d???????? e8{rel:plt:_ZN7QString16fromAscii_helperEPKci} c5fb1005???????? ba01000000 4c89e6 488b3d{rel:got:ExternalSpeakerMaxExternalDBMegaphone}",
+          "span": [
+            12,
+            20
+          ],
+          "replace": "c5f857c0 0f1f4000"
         }
       ]
     }

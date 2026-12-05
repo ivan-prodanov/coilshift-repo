@@ -85,6 +85,16 @@ ROW_SLOTS = [
 REFRESH_SLOT = ("_ZN19TcpdumpDropDownMenu9dumpTraceEv", "4155415455534883ec48")  # stateChanged -> menu_refresh
 MENU_INIT = "_ZN19TcpdumpDropDownMenu14initUIMLLayoutEv"
 MENU_INIT_PROLOGUE = "41564155beffffffff"  # push r14; push r13; mov esi,-1
+# The megaphone's top outside level: a ConfigRealValue, "externalsounds/max_external_db_megaphone",
+# registered with env 1, which a fused car never reads from settings.conf, so its default (-5.0) is
+# what applies. The registration (an unnamed static initializer) loads that default from a .rodata
+# constant five unrelated functions share (HVAC, cameras, cluster), so the load is patched, never
+# the constant. The find pins it by the GOT slot of the value it constructs.
+MEGAPHONE_MAX_DB = "ExternalSpeakerMaxExternalDBMegaphone"
+FROM_ASCII = "_ZN7QString16fromAscii_helperEPKci"
+MEGAPHONE_MAX_FIND = ("488d3d???????? e8{rel:plt:%s} c5fb1005???????? ba01000000 4c89e6 488b3d{rel:got:%s}"
+                      % (FROM_ASCII, MEGAPHONE_MAX_DB))
+MEGAPHONE_MAX_ZERO = "c5f857c0 0f1f4000"  # vxorps xmm0,xmm0,xmm0 (0.0); nopl 0x0(rax)
 
 R_X86_64_PC32, R_X86_64_PLT32 = 2, 4
 R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX = 9, 41, 42
@@ -161,7 +171,8 @@ def rule_set():
         "schema": 2,
         "role": "browser-ui",
         "live": "restart",
-        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, FART_GET_COMMAND, REFRESH_SLOT[0]]
+        "requires_symbols": [HOST, STATUSBAR_CTOR, ESM_INSTANCE, MENU_INIT, FART_GET_COMMAND, REFRESH_SLOT[0],
+                             MEGAPHONE_MAX_DB]
                             + [sym for sym, _ in ROW_SLOTS],
         "sites": [
             {"name": "locate ExternalSpeakerManager's singleton pointer (the first thing instance() tests), so the blob reads it without creating the manager",
@@ -192,6 +203,9 @@ def rule_set():
             {"name": "a menu sound plays through Tesla's outside-only fart player: FartSoundPlayer::getCommand()'s first 7 bytes -> jmp fart_command, which returns the fart pipeline for the tapped USB file when play armed it and otherwise replays these bytes and continues in the stock getCommand()",
              "scope": {"symbol": FART_GET_COMMAND, "match": "start"}, "patched": "refuse",
              "forms": [{"find": FART_GET_COMMAND_HEAD, "span": [0, 7], "replace": "e9{rel:blob:qs+fart_command} 9090"}]},
+            {"name": "the megaphone tops out at 0 dB, as the menu sounds, not -5 dB: the registration of ExternalSpeakerMaxExternalDBMegaphone (\"externalsounds/max_external_db_megaphone\", env 1, not read from settings.conf on a fused car) loads its default -5.0 from a constant other code shares -> vxorps xmm0,xmm0,xmm0 (0.0) + a 4-byte nop; the constant stays",
+             "scope": {"sections": "exec"}, "patched": "refuse",
+             "forms": [{"find": MEGAPHONE_MAX_FIND, "span": [12, 20], "replace": MEGAPHONE_MAX_ZERO}]},
         ],
         "blobs": [blob()],
     }

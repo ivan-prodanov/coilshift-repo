@@ -426,6 +426,40 @@ def check_play(elf, orig, path, host_va, entries, strings):
         check(want in strings, f"the blob carries the string {want!r}")
 
 
+MEGAPHONE_MAX_DB = "ExternalSpeakerMaxExternalDBMegaphone"
+MEGAPHONE_MAX_KEY = b"externalsounds/max_external_db_megaphone\0"
+
+
+def check_megaphone_level(elf, orig, path):
+    """The megaphone's top level: the one registration of ExternalSpeakerMaxExternalDBMegaphone
+    loads 0.0 instead of its -5.0 default, and the shared constant itself is untouched."""
+    text = elf.sec[".text"]
+    base, body = text[3], elf.read(text[3], text[5])
+    tail = bytes.fromhex("ba01000000" "4c89e6" "488b3d")  # mov edx,1 (env); mov rsi,r12 (key); mov rdi,[GOT]
+    sites = []
+    for m in re.finditer(re.escape(tail), body):
+        i = m.start()
+        slot = base + i + 11 + struct.unpack_from("<i", body, i + 11)[0] + 4
+        if elf.got.get(slot) == MEGAPHONE_MAX_DB and body[i - 20:i - 17] == bytes.fromhex("488d3d"):
+            sites.append(base + i - 8)  # the 8-byte xmm0 load before it
+    check(len(sites) == 1, f"one registration of {MEGAPHONE_MAX_DB} ({len(sites)})")
+    if len(sites) != 1:
+        return
+    va = sites[0]
+    lea = va - 12
+    key = lea + 7 + struct.unpack_from("<i", elf.read(lea + 3, 4))[0]
+    check(elf.read(key, len(MEGAPHONE_MAX_KEY)) == MEGAPHONE_MAX_KEY,
+          "it is the externalsounds/max_external_db_megaphone registration")
+    stock = orig.read(va, 8)
+    const = va + 8 + struct.unpack_from("<i", stock, 4)[0]
+    check(stock[:4] == bytes.fromhex("c5fb1005") and struct.unpack("<d", orig.read(const, 8))[0] == -5.0,
+          "stock: it loads its default -5.0 dB from a shared .rodata constant")
+    ins = disasm(path, va, va + 8)
+    check([(x[1], x[2]) for x in ins] == [("vxorps", "%xmm0, %xmm0, %xmm0"), ("nopl", "(%rax)")],
+          f"patched: the megaphone's top level is 0.0 dB (vxorps xmm0 + 4-byte nop): {[(x[1], x[2]) for x in ins]}")
+    check(elf.read(const, 8) == orig.read(const, 8), "the shared -5.0 constant is unchanged")
+
+
 def disasm_bytes(elf, va, size):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "orig.so")
@@ -507,6 +541,7 @@ def main():
         check_menu(elf, path, host_va, entries, strings)
         check_play(elf, Elf(open(lib, "rb").read()), path, host_va, entries, strings)
         check_statusbar(elf, path)
+        check_megaphone_level(elf, Elf(open(lib, "rb").read()), path)
     if failures:
         sys.exit(f"{len(failures)} check(s) failed")
     print("all checks passed")

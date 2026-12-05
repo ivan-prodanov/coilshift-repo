@@ -10,8 +10,8 @@ The Fart and USB sounds play **once on the outside speaker only**, at full volum
 (in gear too, with fart-in-drive installed). The megaphone gets the same chain everywhere. The horn, the
 Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 
-> **Status: 1.0.7 built 2026-12-05, not published: the megaphone fix. 1.0.6 (published 2026-11-30) is on
-> the car.**
+> **Status: 1.0.8 built 2026-12-05: the megaphone at 0 dB. 1.0.7 (the megaphone fix) published
+> 2026-12-05; 1.0.6 (published 2026-11-30) was still on the car at that point.**
 > - 1.0.0 to 1.0.3 (the USB rows only) were published 2026-11-29 and tested parked; the owner calls
 >   1.0.3's loudness perfect.
 > - 1.0.4 added the Megaphone, Music outside and Fart rows, and the megaphone overlay (published
@@ -24,7 +24,9 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 >   which the car mounts `noexec`, and a bind keeps that flag, so runit could not start the megaphone.
 >   1.0.7 binds an executable copy in `$CSDK_RUN` instead (see How it works). Its menu bytes are
 >   1.0.6's.
-> - Next: publish 1.0.7 (owner's go-ahead), then car checks M1-M3 below.
+> - 1.0.8 (owner: "Raise it now", before hearing 1.0.7): the megaphone tops out at 0 dB, the menu
+>   sounds' level, instead of Tesla's -5 dB. One more byte-rule site (see How it works).
+> - Next: publish 1.0.8, then car checks M1-M5 below.
 >
 > Durable form only: CoilShift package `io.github.ivan-prodanov.quick-sounds` (byte rules, role
 > `browser-ui`, `live: restart`: the status bar is built when the UI starts, so the button shows after
@@ -49,6 +51,10 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
     Toybox megaphone gets the chain too (owner: "yes everywhere").
   - If the overlay can't be made executable, the package drops it and Tesla's own megaphone runs:
     the megaphone is never left dead.
+  - **Level.** The megaphone tops out at 0 dB, the menu sounds' level, not Tesla's -5 dB. It starts
+    at the top (`ESMicrophone::enter` sets the volume to 7, above the top level 6). The volume wheel
+    still scales it, from -25 dB at 0 through -15 dB at 4 up to 0 dB at 6. This takes a touchscreen
+    restart, like the menu.
 - **Music outside** (row 1) is Tesla's own Boombox music mode: `previewSoundCollection(BoomBox)`
   (looping CurrentMedia, what the Boombox screen's own button previews) and `stopPreview()`.
   - The row reads "Stop music outside" while the speaker is in a preview state other than the
@@ -71,7 +77,7 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
     value pushes the text outward.
 - **A tap** on any row closes the dropdown. On Fart or a USB row, the sound plays once, **outside
   only**, through Tesla's outside-only sound player (the one the fart, lock and Summon sounds use), at
-  Tesla's maximum outside level (0 dB; the megaphone tops out at -5 dB). Nothing goes to the cabin
+  Tesla's maximum outside level (0 dB; Tesla's megaphone tops out at -5 dB, ours at 0). Nothing goes to the cabin
   speakers, and the media volume doesn't matter. A tap while a sound plays replaces it at once. Sounds
   stop after 15 s at most: audiod's built-in auto-stop for the fart, lock and phone-left-behind streams.
 - **Loudness.** On the car, while a menu sound plays, `audioctl stream-dump` shows:
@@ -126,6 +132,21 @@ the blob to 3320 bytes, Ghidra's size for that function; `.dynsym` says 4037, wh
 | rows 0..7 | the slots `startAutoStopVariableTcpdump`, `startStopVariableTcpdump`, `startStopVariableTouchCapture`, `togglePerfReadout`, `frameMeterTopLeft`, `frameMeterBottomLeft`, `frameMeterBottomRight`, `frameMeterClose` | first bytes → `mov esi, i; jmp play` |
 | refresh | `TcpdumpDropDownMenu::dumpTrace()` | first bytes → `jmp menu_refresh` (connected to the manager's `stateChanged()`, so the toggles' labels follow) |
 | fart hook | `FartSoundPlayer::getCommand()` | its first 7 bytes (`push r15; push r14; mov r15,rdi`) → `jmp fart_command; nop; nop` |
+| megaphone 0 dB | the static initializer that registers `ExternalSpeakerMaxExternalDBMegaphone` (unnamed; scope `sections: exec`, pinned by that value's GOT slot) | its default's 8-byte load `vmovsd xmm0,[rip+-5.0]` → `vxorps xmm0,xmm0,xmm0` + 4-byte nop: default 0.0 |
+
+**The megaphone's top level** is the ConfigRealValue `externalsounds/max_external_db_megaphone`
+(default -5.0; its siblings `min_`/`mid_external_db_megaphone` are -25 and -15).
+`ExternalSpeakerManager::setExternalSpeakerDbFromVolumeControl` (decomp 2502275) maps the volume onto
+them while `GUI_megaphoneActive` is set. All three are registered with env 1. A fused car reads only
+env-3 keys from `settings.conf` (the country key `nav/forceCountryCode` is env 3), so a settings
+override would be ignored there, and the default is what applies. The default is loaded from a
+`.rodata.cst8` constant that five unrelated functions share (HVAC seat heaters, two camera
+functions, two cluster functions). So the patch changes the load in the registration, never the
+constant. `verify.py` checks:
+- there is exactly one such registration (`mov edx,1; mov rsi,r12; mov rdi,[GOT of the value]`);
+- its key string is right;
+- stock loads -5.0, and the patched code loads 0.0;
+- the shared constant is unchanged.
 
 Rows: 0 Megaphone, 1 Music outside, 2 Fart, 3..7 USB sounds 0..4.
 
@@ -314,19 +335,25 @@ PLT stubs are named through their GOT slot and `.rela.plt`, never through objdum
   package tree's file with `noexec,nosymfollow` in `/proc/self/mountinfo`, and `sv status megaphone`
   read `down`. Fixed in 1.0.7.
 
-**Megaphone, on 1.0.7** (the megaphone needs no UI restart: the hook rebinds at once):
+**Megaphone, on 1.0.8.** The overlay needs no UI restart, because the hook rebinds at once. The
+0 dB level needs one, like the menu:
 - M1, SSH, before any tap: `grep ' /usr/bin/megaphone ' /proc/1/mountinfo` shows one line, a `tmpfs`
   source ending in `/megaphone`, and no `noexec`. `grep -c rglimiter /usr/bin/megaphone` prints 1.
   CoilShift's log has no "the megaphone stays stock" warning.
 - M2: tap Megaphone and speak. `sv status megaphone` reads `run:` with the same pid a few seconds later
-  (not restarting). The voice is heard outside, louder than stock. Listen in the pauses for hiss and
-  for a feedback howl; if either shows, lower `volume volume=4` in `bin/megaphone`. Tap again: it
-  stops, and `sv status megaphone` reads `down`. The Boombox screen's megaphone sounds the same.
-- M3: after a reboot of the car computer, M1 again: the copy and the overlay come back by themselves.
+  (not restarting). The voice is heard outside, clearly louder than stock. Tap again: it stops, and
+  `sv status megaphone` reads `down`. The Boombox screen's megaphone sounds the same.
+- M3: the level, after a UI restart. While the megaphone is on, `audioctl stream-dump` (it also logs
+  to `/var/log/audiod/current`) shows `sink_volume.exterior` at 0 dB, where 1.0.7 and stock show -5.
+- M4: feedback. With the megaphone at 0 dB, listen in the pauses for hiss and for a feedback howl,
+  with the windows up and then with one open. If either shows, lower `volume volume=4` in
+  `bin/megaphone` first: it needs no UI restart.
+- M5: after a reboot of the car computer, M1 again: the copy and the overlay come back by themselves.
 
 **Before the first tap on a new UI build:** arm a crash watcher first. The log-cleanup mod empties
 `/var/log/*/current`, so copy `/var/log/qtcar/current` the moment crashloghelper logs a `SIGNAL`.
-1.0.5's crash site was lost this way. (1.0.7's menu bytes are 1.0.6's.)
+1.0.5's crash site was lost this way. 1.0.8 adds one byte-rule site: a static initializer's
+8-byte load, run once at UI start.
 
 **Parked:**
 - Q1: the icon shows after a UI restart, with and without the stick, and looks right in both themes.
@@ -342,7 +369,7 @@ PLT stubs are named through their GOT slot and `.rela.plt`, never through objdum
 - Q5: Megaphone opens the mic and pauses the media; the voice is heard outside. Reopened, the row reads
   "Stop megaphone"; a tap stops it and the row reads "Megaphone" again. Started from the Boombox screen
   instead, the row also reads "Stop megaphone".
-- Q6: the megaphone overlay: now M1-M3 above.
+- Q6: the megaphone overlay and level: now M1-M5 above.
 - Q7: with music playing, Music outside plays it outside as the Boombox screen's own button does, and
   the row reads "Stop music outside". A tap stops it and the music is back as before. Expected: while a
   Boombox-screen sound preview plays, the row also reads "Stop music outside" (see Behaviour).
