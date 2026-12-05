@@ -9,11 +9,15 @@
  *   update (offset 0)  the item's updateButtonDisplay(): rdi = TcpdumpStatusBarItem*.
  *                      Called by the item's constructor, by the DataValues it already
  *                      watches, and by ExternalSpeakerManager::collectionSoundsUpdated().
- *                      Shows or hides the item, then refreshes its dropdown's rows.
+ *                      Shows the item once the speaker manager exists (hidden, with a 2 s
+ *                      retry, before that), then refreshes its dropdown's rows.
  *   menu_init          TcpdumpDropDownMenu::initUIMLLayout() jumps here: rdi = the menu.
  *                      Hides all 11 debug buttons of TcpdumpDropdownContent and keeps the
- *                      first ROWS as the sound rows, styled like the profile dropdown's rows.
- *   menu_refresh       rdi = the menu: row i shows USB sound i's name, unused rows hide.
+ *                      first ROWS as the rows, styled like the profile dropdown's rows.
+ *   menu_refresh       rdi = the menu (from update, and from the menu's dumpTrace() slot on the
+ *                      manager's stateChanged()): rows 0-2 are Megaphone, Music outside and Fart,
+ *                      the toggles' labels following the speaker state; rows 3-7 show USB sound
+ *                      i's name, unused rows hide.
  *   play               row i's tapped() reaches slot i, whose first bytes are now
  *                      `mov esi, i; jmp play`: rdi = the menu, esi = the row.
  *   fart_command       FartSoundPlayer::getCommand() jumps here: rdi = the QString to return
@@ -32,6 +36,10 @@
  *   bytes and continues in the stock getCommand(). The honk path and the Boombox screen's previews
  *   are Tesla's bytes. In Drive the fart player needs the installed fart-in-drive (its gate 3 lifts
  *   ExternalSoundPlayer::playSound()'s inDrivingGear check).
+ *   The Fart row takes the same route, armed FART_ARM: fart_command runs Tesla's own getCommand()
+ *   and splices the loudness chain into its pipeline. The Megaphone and Music outside rows call
+ *   Tesla's own ExternalSpeakerManager toggles (start/stopMegaphone, previewSoundCollection(BoomBox)
+ *   / stopPreview); they don't use the fart player.
 
  * The speaker manager is read through its singleton pointer (capture `esm`, the pointer
  * ExternalSpeakerManager::instance() tests first). This code never calls instance(), so it
@@ -41,7 +49,8 @@
  * Layout, as the stock code reads it:
  *   item+0x40  its DropDownMenu (stock shows/hides the menu's +0x8b0 view with the item)
  *   item+0x48  dark-view StatusIcon, item+0x50 light-view StatusIcon
- *   menu+0x968 .. +0x988  the rows' ButtonView* (zeroed by the menu's constructor)
+ *   menu+0x968 .. +0x9a0  the ROWS rows' ButtonView* (the menu's constructor zeroes +0x960..+0x9bf;
+ *                         the menu is 0x9e0 bytes, its SingleShotTimer at +0x9c0)
  *   ExternalSound+0x18  its type; 0x20 = a USB file
  *   manager+0x38  QList<QFileInfo>: the USB Boombox files Tesla accepted (d: +8 begin, +0xc end)
  *
@@ -63,7 +72,7 @@
 #define USB_SOUND 0x20              /* ExternalSound type of a USB Boombox file */
 #define SOUND_PLAYER_FART 5         /* ExternalSpeakerManager::SoundPlayerType of the fart player */
 
-/* entry "update": show the item while Tesla lists at least one USB sound */
+/* entry "update": show the item once the speaker manager exists, then refresh the rows */
         .globl  update
 update:
         push    rbx

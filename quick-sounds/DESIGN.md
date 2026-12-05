@@ -1,5 +1,22 @@
 # Quick Sounds: design (approved 2026-11-29)
 
+> **Changed since approval** (the current behaviour is in [README.md](README.md)):
+> - **Rows (1.0.4):** Megaphone and Music outside toggles and a Fart row come before the USB sounds.
+>   That replaces the non-goal "Tesla's built-in Boombox sounds in the list" for these three.
+> - **Icon (1.0.4):** it shows whenever the speaker manager exists, with or without the stick, since the
+>   first three rows need none. That replaces "the icon shows only while the stick has at least one
+>   Boombox sound".
+> - **Play path and loudness (1.0.2, 1.0.3; owner: "outside only"):** sounds play through Tesla's
+>   outside-only fart player at 0 dB, with a loudness chain in the pipeline. They no longer go through
+>   the media player, and the level no longer rises with speed. That replaces the two play routes, the
+>   loudness call and "Whatever the cabin audio does" below.
+> - **Drive:** the fart player is gated by `inDrivingGear`; the installed fart-in-drive lifts it. That
+>   replaces "it should need no Drive patch".
+> - **Megaphone (1.0.4; owner: "yes everywhere"):** the package overlays `/usr/bin/megaphone` with a copy
+>   that adds the loudness chain, for the Toybox megaphone too.
+> - **Music outside through the chain (1.0.5)** failed on the car and was rolled back in 1.0.6:
+>   [MUSIC-OUTSIDE.md](MUSIC-OUTSIDE.md).
+
 **Intent.** Play a short sound from the USB stick (for example "Bruh") once on the outside speaker,
 in two taps, to defuse a traffic moment. The owner does not want to open Boombox, does not want to
 change the horn sound, and wants the real horn to stay a real horn.
