@@ -11,15 +11,16 @@
  *                      watches, and by ExternalSpeakerManager::collectionSoundsUpdated().
  *                      Shows the item once the speaker manager exists (hidden, with a 2 s
  *                      retry, before that), then refreshes its dropdown's rows.
- *   menu_init          TcpdumpDropDownMenu::initUIMLLayout() jumps here: rdi = the menu.
- *                      Hides all 11 debug buttons of TcpdumpDropdownContent and keeps the
- *                      first ROWS as the rows, styled like the profile dropdown's rows.
  *   menu_refresh       rdi = the menu (from update, and from the menu's dumpTrace() slot on the
- *                      manager's stateChanged()): rows 0-2 are Megaphone, Music outside and Fart,
- *                      the toggles' labels following the speaker state; rows 3-7 show USB sound
- *                      i's name, unused rows hide.
+ *                      manager's stateChanged(), and from qs2): rows 0-3 are Megaphone, Music
+ *                      outside, Music outside (beta) and Fart, the toggles' labels following the
+ *                      speaker state; rows 4-8 show USB sound i's name, unused rows hide.
  *   play               row i's tapped() reaches slot i, whose first bytes are now
- *                      `mov esi, i; jmp play`: rdi = the menu, esi = the row.
+ *                      `mov esi, i; jmp play`: rdi = the menu, esi = the row. (Rows 1 and 2,
+ *                      the Music outside rows, go to qs2 instead.)
+ *
+ * The dropdown's layout (the rows themselves) and the Music outside rows are qs2.S, over
+ * TcpdumpDropDownMenu::initUIMLLayout().
  *   fart_command       FartSoundPlayer::getCommand() jumps here: rdi = the QString to return
  *                      (sret), rsi = the player.
  *
@@ -37,9 +38,9 @@
  *   are Tesla's bytes. In Drive the fart player needs the installed fart-in-drive (its gate 3 lifts
  *   ExternalSoundPlayer::playSound()'s inDrivingGear check).
  *   The Fart row takes the same route, armed FART_ARM: fart_command runs Tesla's own getCommand()
- *   and splices the loudness chain into its pipeline. The Megaphone and Music outside rows call
- *   Tesla's own ExternalSpeakerManager toggles (start/stopMegaphone, previewSoundCollection(BoomBox)
- *   / stopPreview); they don't use the fart player.
+ *   and splices the loudness chain into its pipeline. The Megaphone row calls Tesla's own
+ *   ExternalSpeakerManager toggles (start/stopMegaphone), the Music outside rows (qs2) its
+ *   previewSoundCollection(BoomBox) / stopPreview(); they don't use the fart player.
 
  * The speaker manager is read through its singleton pointer (capture `esm`, the pointer
  * ExternalSpeakerManager::instance() tests first). This code never calls instance(), so it
@@ -49,8 +50,9 @@
  * Layout, as the stock code reads it:
  *   item+0x40  its DropDownMenu (stock shows/hides the menu's +0x8b0 view with the item)
  *   item+0x48  dark-view StatusIcon, item+0x50 light-view StatusIcon
- *   menu+0x968 .. +0x9a0  the ROWS rows' ButtonView* (the menu's constructor zeroes +0x960..+0x9bf;
+ *   menu+0x968 .. +0x9a8  the ROWS rows' ButtonView* (the menu's constructor zeroes +0x960..+0x9bf;
  *                         the menu is 0x9e0 bytes, its SingleShotTimer at +0x9c0)
+ *   menu+0x9b0            MENU_BETA: 1 = the beta row started the music outside (qs2 writes it)
  *   ExternalSound+0x18  its type; 0x20 = a USB file
  *   manager+0x38  QList<QFileInfo>: the USB Boombox files Tesla accepted (d: +8 begin, +0xc end)
  *
@@ -59,16 +61,14 @@
         .intel_syntax noprefix
         .text
 
-#define QT_UNIQUE_CONNECTION 0x80
+#include "common.h"
+
 #define RETRY_MS 2000
 #define MAX_USB_SOUNDS 5            /* externalsounds/pes_usb_max_sounds, Tesla's default */
-#define ROWS 8                      /* Megaphone, Music outside, Fart, then 5 USB sounds */
-#define FIRST_USB_ROW 3
+#define FART_ROW 3
+#define FIRST_USB_ROW 4
 #define FART_ARM 0x100              /* the arm value of the Fart row (USB rows arm 1..5) */
 #define QT_CASE_SENSITIVE 1
-#define CHAIN "audiocheblimit mode=high-pass cutoff=150 poles=4 ! audiodynamic characteristics=soft-knee mode=compressor threshold=0.0625 ratio=0.2 ! volume volume=8 ! rglimiter"
-#define MENU_ROWS 0x968
-#define SLOT_STRIDE 40              /* .Lrow_slots entries are padded to this */
 #define USB_SOUND 0x20              /* ExternalSound type of a USB Boombox file */
 #define SOUND_PLAYER_FART 5         /* ExternalSpeakerManager::SoundPlayerType of the fart player */
 
@@ -124,80 +124,11 @@ update:
         pop     rbx
         ret
 
-/* entry "menu_init": the dropdown's layout. Every slot is hidden; slots 0..ROWS-1 become rows */
-        .globl  menu_init
-menu_init:
-        push    rbx
-        push    r12
-        push    r13
-        sub     rsp, 16                                 /* [rsp] a QString, [rsp+8] the view */
-        mov     rbx, rdi
-        xor     r12d, r12d                              /* slot index */
-        lea     r13, [rip + .Lslot_names]
-.Linit_next:
-        cmp     byte ptr [r13], 0
-        je      .Linit_done
-        mov     rdi, r13                                /* find the slot the way the stock code does */
-        mov     esi, -1
-        call    _ZN7QString16fromAscii_helperEPKci
-        mov     qword ptr [rsp], rax
-        mov     rdi, rbx
-        mov     rsi, rsp
-        mov     edx, 1
-        call    _ZN11DisplayView24getSubViewByUIMarkupNameERK7QStringb
-        mov     qword ptr [rsp + 8], rax
-        mov     rdi, qword ptr [rsp]
-        call    .Lqstring_release
-        mov     rdi, qword ptr [rsp + 8]
-        test    rdi, rdi
-        jz      .Linit_advance
-        mov     rsi, qword ptr [rip + _ZTI11DisplayView@GOTPCREL]
-        mov     rdx, qword ptr [rip + _ZTI10ButtonView@GOTPCREL]
-        xor     ecx, ecx
-        call    __dynamic_cast
-        test    rax, rax
-        jz      .Linit_advance
-        mov     qword ptr [rsp + 8], rax
-        mov     rdi, rax                                /* hidden until menu_refresh labels it */
-        xor     esi, esi
-        call    _ZN11DisplayView4showEb
-        cmp     r12d, ROWS
-        jae     .Linit_advance
-        mov     rax, qword ptr [rsp + 8]
-        mov     qword ptr [rbx + MENU_ROWS + r12*8], rax
-        mov     rdi, rax                                /* row i's tap -> slot i -> play(i) */
-        lea     rsi, [rip + .Lsig_tapped]
-        mov     rdx, rbx
-        imul    ecx, r12d, SLOT_STRIDE
-        lea     rax, [rip + .Lrow_slots]
-        add     rcx, rax
-        xor     r8d, r8d
-        call    _ZN7QObject7connectEPKS_PKcS1_S3_N2Qt14ConnectionTypeE
-        lea     rdi, [rip + .Lrow_style]
-        mov     esi, -1
-        call    _ZN7QString16fromAscii_helperEPKci
-        mov     qword ptr [rsp], rax
-        mov     rdi, qword ptr [rsp + 8]
-        mov     rsi, rsp
-        call    _ZN11DisplayView8setStyleERK7QString
-        mov     rdi, qword ptr [rsp]
-        call    .Lqstring_release
-.Linit_advance:
-        inc     r12d
-1:      inc     r13                                     /* past this name's NUL */
-        cmp     byte ptr [r13 - 1], 0
-        jne     1b
-        jmp     .Linit_next
-.Linit_done:
-        add     rsp, 16
-        pop     r13
-        pop     r12
-        pop     rbx
-        ret
-
 /* entry "menu_refresh": rdi = the menu (from update, through the item's +0x40, and from the menu's
- * dumpTrace() slot on the manager's stateChanged()). Rows 0-2: Megaphone, Music outside, Fart, with
- * the toggles' labels following the speaker state; rows 3-7: USB sound i, else hidden. */
+ * dumpTrace() slot on the manager's stateChanged() and qs2). Rows 0-3: Megaphone, Music outside,
+ * Music outside (beta), Fart, with the toggles' labels following the speaker state (the Music
+ * outside rows share it: menu+MENU_BETA says which of them started it); rows 4-8: USB sound i, else
+ * hidden. */
         .globl  menu_refresh
 menu_refresh:
 .Lmenu_refresh:
@@ -229,30 +160,45 @@ menu_refresh:
         cmovnz  rsi, rcx
         mov     rdi, r15
         call    .Lrow_label
-2:      mov     r15, qword ptr [rbx + MENU_ROWS + 8]    /* row 1: Music outside / Stop music outside */
+2:      call    .Lmusic_on                              /* rows 1 and 2: the one that started Tesla's */
+        movzx   r12d, al                                /* Music outside reads Stop */
+        xor     r13d, r13d
+        cmp     byte ptr [rbx + MENU_BETA], 0
+        setne   r13b
+        mov     r15, qword ptr [rbx + MENU_ROWS + 8]    /* row 1: Music outside / Stop music outside */
         test    r15, r15
         jz      3f
-        call    .Lmusic_on
         lea     rsi, [rip + .Llbl_music]
         lea     rcx, [rip + .Llbl_stop_music]
-        test    al, al
+        mov     eax, r13d
+        xor     eax, 1
+        test    eax, r12d                               /* playing and not the beta's */
         cmovnz  rsi, rcx
         mov     rdi, r15
         call    .Lrow_label
-3:      mov     r15, qword ptr [rbx + MENU_ROWS + 16]   /* row 2: Fart */
+3:      mov     r15, qword ptr [rbx + MENU_ROWS + 16]   /* row 2: Music outside (beta) / Stop music outside (beta) */
         test    r15, r15
         jz      4f
+        lea     rsi, [rip + .Llbl_beta]
+        lea     rcx, [rip + .Llbl_stop_beta]
+        test    r13d, r12d                              /* playing and the beta's */
+        cmovnz  rsi, rcx
+        mov     rdi, r15
+        call    .Lrow_label
+4:      mov     r15, qword ptr [rbx + MENU_ROWS + 8 * FART_ROW]  /* row 3: Fart */
+        test    r15, r15
+        jz      5f
         lea     rsi, [rip + .Llbl_fart]
         mov     rdi, r15
         call    .Lrow_label
-4:      call    .Lusb_count
+5:      call    .Lusb_count
         mov     r13d, eax                               /* > 0 only with a manager and a list */
         mov     rax, qword ptr [rip + qs_esm]
         xor     r14d, r14d
         test    rax, rax
-        jz      5f
+        jz      6f
         mov     r14, qword ptr [rax + 0x38]             /* QList<QFileInfo> d */
-5:      mov     r12d, FIRST_USB_ROW
+6:      mov     r12d, FIRST_USB_ROW
 .Lrefresh_next:
         mov     r15, qword ptr [rbx + MENU_ROWS + r12*8]
         test    r15, r15
@@ -320,7 +266,10 @@ menu_refresh:
         ret
 
 /* al = Tesla's Boombox music is playing outside: a preview state (inPreviewState covers 1-3)
- * that is not the megaphone (state 2). Menu sounds use the fart player, not a preview state. */
+ * that is not the megaphone (state 2). Menu sounds use the fart player, not a preview state.
+ * (Global label so verify.py can find it; qs2 has its own copy.) */
+        .globl  music_on
+music_on:
 .Lmusic_on:
         push    rbx                                     /* aligned */
         mov     rdi, qword ptr [rip + qs_esm]
@@ -337,15 +286,15 @@ menu_refresh:
 
 /* entry "play": rdi = the menu, esi = the tapped row.
  *   row 0 Megaphone:      Tesla's startMegaphone() / stopMegaphone() (the Boombox screen's own calls)
- *   row 1 Music outside:  Tesla's Boombox music outside: previewSoundCollection(BoomBox) / stopPreview()
- *   row 2 Fart:           the fart player, armed FART_ARM: Tesla's own fart command plus the chain
- *   rows 3-7 USB i:       the fart player, armed i + 1: the USB file plus the chain */
+ *   rows 1, 2:            the Music outside rows, qs2's (their slots never reach here; ignored)
+ *   row 3 Fart:           the fart player, armed FART_ARM: Tesla's own fart command plus the chain
+ *   rows 4-8 USB i:       the fart player, armed i + 1: the USB file plus the chain */
         .globl  play
 play:
         push    rbx
         push    rbp
         push    r12
-        sub     rsp, 16                                 /* [rsp] a QString, [rsp+8] a collection; aligned */
+        sub     rsp, 16                                 /* aligned */
         mov     rbx, rdi
         mov     r12d, esi
         mov     rbp, qword ptr [rip + qs_esm]
@@ -353,11 +302,9 @@ play:
         jz      .Lplay_close
         test    r12d, r12d
         jz      .Lplay_megaphone
-        cmp     r12d, 1
-        je      .Lplay_music
-        cmp     r12d, 2
+        cmp     r12d, FART_ROW
         je      .Lplay_fart
-        sub     r12d, FIRST_USB_ROW                     /* the USB sound */
+        sub     r12d, FIRST_USB_ROW                     /* the USB sound (rows 1, 2 wrap: none) */
         call    .Lusb_count                             /* the list may have changed since it was drawn */
         cmp     r12d, eax
         jae     .Lplay_close
@@ -388,28 +335,6 @@ play:
         jmp     .Lplay_close
 1:      call    _ZN22ExternalSpeakerManager14startMegaphoneEv
         jmp     .Lplay_close
-.Lplay_music:
-        call    .Lmusic_on
-        test    al, al
-        jz      1f
-        mov     rdi, rbp
-        call    _ZN22ExternalSpeakerManager11stopPreviewEv
-        jmp     .Lplay_close
-1:      lea     rdi, [rip + .Lboombox]                  /* the BoomBox collection: looping CurrentMedia, */
-        mov     esi, -1                                 /* what the Boombox screen's own Boombox button */
-        call    _ZN7QString16fromAscii_helperEPKci      /* previews */
-        mov     qword ptr [rsp], rax
-        mov     rdi, rbp
-        mov     rsi, rsp
-        call    _ZN22ExternalSpeakerManager18getSoundCollectionERK7QString
-        mov     qword ptr [rsp + 8], rax
-        mov     rdi, qword ptr [rsp]
-        call    .Lqstring_release
-        mov     rsi, qword ptr [rsp + 8]
-        test    rsi, rsi
-        jz      .Lplay_close
-        mov     rdi, rbp
-        call    _ZN22ExternalSpeakerManager22previewSoundCollectionEPK23ExternalSoundCollection
 .Lplay_close:
         mov     rdi, rbx                                /* the dropdown closes after a tap */
         call    _ZN14DisclosureView7dismissEv
@@ -615,9 +540,6 @@ qs_data:
 .Licon:                 .asciz "volume/speaker_icon.png"
 .Lsig_sounds_updated:   .asciz "2collectionSoundsUpdated()"
 .Lslot_update:          .asciz "1updateButtonDisplay()"
-/* the profile dropdown's own button rows, text 30 px in like its name rows. ButtonView's label rect
- * is the button rect minus LabelPadding, so -30 insets it (as ProfileDropdown/ProfileSettings does) */
-.Lrow_style:            .asciz "ProfileDropdown/FooterButton; LabelPadding:-30,0,0,0;"
 .Lprop_pending:         .asciz "qsPendingUsbSound"
 /* FartSoundPlayer::getCommand()'s own pipeline (alsasink device "fart" = the exterior PES node), with
  * the path quoted because Tesla allows spaces in USB sound names, plus a loudness chain: the car
@@ -639,42 +561,10 @@ qs_data:
 .Llbl_stop_megaphone:   .asciz "Stop megaphone"
 .Llbl_music:            .asciz "Music outside"
 .Llbl_stop_music:       .asciz "Stop music outside"
+.Llbl_beta:             .asciz "Music outside (beta)"
+.Llbl_stop_beta:        .asciz "Stop music outside (beta)"
 .Llbl_fart:             .asciz "Fart"
-.Lboombox:              .asciz "BoomBox"
 .Lsig_state_changed:    .asciz "2stateChanged()"
 .Lslot_refresh:         .asciz "1dumpTrace()"
 .Lempty:                .asciz ""
-.Lsig_tapped:           .asciz "2tapped(ControlBase*)"
 .Lusb_keys:             .ascii "USB0\0USB1\0USB2\0USB3\0USB4\0"
-/* row i's slot, SLOT_STRIDE bytes apart; the rule set points each slot at play(i) */
-.Lrow_slots:
-1:      .asciz "1startAutoStopVariableTcpdump()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1startStopVariableTcpdump()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1startStopVariableTouchCapture()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1togglePerfReadout()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1frameMeterTopLeft()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1frameMeterBottomLeft()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1frameMeterBottomRight()"
-        .space  SLOT_STRIDE - (. - 1b)
-1:      .asciz "1frameMeterClose()"
-        .space  SLOT_STRIDE - (. - 1b)
-/* TcpdumpDropdownContent's 11 slots, in template order; the first ROWS are the rows */
-.Lslot_names:
-        .asciz "CaptureStartAutoStopButton"
-        .asciz "CaptureStartStopButton"
-        .asciz "TouchCaptureStartStopButton"
-        .asciz "SnifferButton"
-        .asciz "FtraceStartStopButton"
-        .asciz "uiPerfReadoutsToggle"
-        .asciz "uiFrameMeterButtonShowTopLeft"
-        .asciz "uiFrameMeterButtonShowBottomLeft"
-        .asciz "uiFrameMeterButtonShowBottomRight"
-        .asciz "uiFrameMeterButtonClose"
-        .asciz "DumpTraceButton"
-        .byte  0
