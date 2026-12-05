@@ -3,6 +3,7 @@
 A speaker button in the touchscreen's top bar. Its dropdown holds:
 - **Megaphone**, a toggle;
 - **Music outside**, a toggle;
+- **Music outside (beta)**, a toggle: the same, but as loud as the menu sounds;
 - **Fart**;
 - your USB `Boombox` sounds.
 
@@ -10,8 +11,8 @@ The Fart and USB sounds play **once on the outside speaker only**, at full volum
 (in gear too, with fart-in-drive installed). The megaphone gets the same chain everywhere. The horn, the
 Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 
-> **Status: 1.0.8 built 2026-12-05: the megaphone at 0 dB. 1.0.7 (the megaphone fix) published
-> 2026-12-05; 1.0.6 (published 2026-11-30) was still on the car at that point.**
+> **Status: 1.1.0 built 2026-12-05: Music outside (beta), not published yet. 1.0.8 published
+> 2026-12-05 (owner: the megaphone "works perfectly").**
 > - 1.0.0 to 1.0.3 (the USB rows only) were published 2026-11-29 and tested parked; the owner calls
 >   1.0.3's loudness perfect.
 > - 1.0.4 added the Megaphone, Music outside and Fart rows, and the megaphone overlay (published
@@ -26,7 +27,12 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 >   1.0.6's.
 > - 1.0.8 (owner: "Raise it now", before hearing 1.0.7): the megaphone tops out at 0 dB, the menu
 >   sounds' level, instead of Tesla's -5 dB. One more byte-rule site (see How it works).
-> - Next: publish 1.0.8, then car checks M1-M5 below.
+> - 1.1.0 (owner: "Yes, build it", 2026-12-05): a second Music outside row, **Music outside (beta)**,
+>   to compare with the first: Tesla's own Music outside (cabin at its volume, the wheel on the
+>   outside level) with the outside copy through the loudness chain, played by a new root service.
+>   The recipe was proven by hand over SSH first ("yes, works"). Design:
+>   [MUSIC-OUTSIDE-BETA.md](MUSIC-OUTSIDE-BETA.md); plan: [PLAN-music-outside-beta.md](PLAN-music-outside-beta.md).
+> - Next: publish 1.1.0 (after asking the owner), arm a crash watcher, then car checks B1-B7 below.
 >
 > Durable form only: CoilShift package `io.github.ivan-prodanov.quick-sounds` (byte rules, role
 > `browser-ui`, `live: restart`: the status bar is built when the UI starts, so the button shows after
@@ -63,12 +69,29 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
     state 3 (`ESPreviewCurrentMedia`) or `GUI_externalSpeakerMediaActive` instead would fix it.
   - It does not go through the chain: Tesla's music isn't a pipeline we run, so that needs a live
     capture. 1.0.5 tried and failed: [MUSIC-OUTSIDE.md](MUSIC-OUTSIDE.md).
-- **Fart** (row 2) plays through the fart player with `qsPendingUsbSound` = 0x100: `fart_command` calls
+- **Music outside (beta)** (row 2) starts and stops the same Tesla mode as row 1, so the cabin keeps
+  playing at the volume it had and the scroll wheel sets only the outside level (Tesla's -25 / -15 /
+  0 dB). The difference is outside: the copy there goes through the loudness chain, about 12 dB louder
+  on average (music measured at -15 dB in, -2 / -1 dB out).
+  - The row also enables an audiod stream as a marker: `games`, owned by `qs-music-beta`, on the
+    exterior. The package's service (`bin/qs-music-beta.sh`) acts on it while QtCar's
+    `MEDIA_streamSink` is 2 (exterior): it tells audiod the music stream QtCar put outside is
+    cabin-only, and plays a copy on `games` through the chain (`pw-record` on the music sink's
+    monitor → `gst-launch-1.0` → `pw-play`). `games` is `ROLE_GAME`: it goes out on MEDIA1 without
+    muting the cabin, which a `ROLE_MEGAPHONE` stream (fart, megaphone, tirefillassist…) would.
+  - The rows read "Stop music outside" / "Stop music outside (beta)" for the row that started it
+    (`menu+0x9b0`). Tapping the other row while it plays hands over without a gap: only the marker
+    changes. Either Stop, or the Boombox screen's own button, ends it.
+  - A source switch is followed (QtCar puts the new stream outside; the service moves it and the
+    copy follows). FM/XM radio has no pcm to tap: Tesla's own copy plays.
+  - When it ends, the copy stops within a quarter second and the music stream goes back to the sink
+    QtCar wants. A UI restart or a QtCar that stops answering ends it too.
+- **Fart** (row 3) plays through the fart player with `qsPendingUsbSound` = 0x100: `fart_command` calls
   Tesla's own `getCommand()` (its saved or random fart), then splices the chain in with
   `QString::replace(" ! audioconvert ! audioresample ! ", " ! audioconvert ! audio/x-raw,format=F32LE !
   <chain> ! audioconvert ! audioresample ! ")`, and sets 0 dB. Emissions and wheel farts stay stock.
 - **Dropdown.** It opens like the profile menu, from the icon toward the middle of the screen. It lists
-  Megaphone, Music outside and Fart, then one row per USB sound, labelled with the file name without its
+  Megaphone, Music outside, Music outside (beta) and Fart, then one row per USB sound, labelled with the file name without its
   extension, in the order Tesla lists them. The USB rows follow the stick live: a USB rescan relabels
   them in place.
   - Rows use the profile dropdown's own row style (`ProfileDropdown/FooterButton`) with the text 30 px
@@ -98,7 +121,7 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
   - In gear the outside sound player is gated by `inDrivingGear`. On this car the installed
     **fart-in-drive** package (its gate 3) lifts that, so Fart and USB sounds play while driving too.
     Without it, they play only in Park.
-  - Megaphone and Music outside are Tesla's own speaker states (`ESMicrophone`, `ESPreviewCurrentMedia`).
+  - Megaphone and both Music outside rows are Tesla's own speaker states (`ESMicrophone`, `ESPreviewCurrentMedia`).
     Their `driveCycle()` moves the speaker to `ESStoppingMedia`, so a shift into gear most likely ends
     them, as on the Boombox screen. Whether a tap starts them while in gear is unchecked.
 - **Reverse.** The dropdown most likely won't open in Reverse: `StatusBarItem::gearChanged` hides status
@@ -113,13 +136,15 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 ## How it works (2026.38.6, libQtCarGUI.so.1.0.0)
 
 The package repurposes Tesla's hidden developer status item, `TcpdumpStatusBarItem`, and its
-`TcpdumpDropDownMenu`. One code blob, [`blob/qs.S`](blob/qs.S) (3191 bytes, 58 fixups), goes over
-`TcpdumpStatusBarItem::updateButtonDisplay()`, which the repurposed item no longer needs. `gen.py` holds
-the blob to 3320 bytes, Ghidra's size for that function; `.dynsym` says 4037, which `verify.py` prints.
-[`blob/gen.py`](blob/gen.py) assembles it and writes the rule set, so never hand-edit the hex.
+`TcpdumpDropDownMenu`. Two code blobs, sharing [`blob/common.h`](blob/common.h):
+- [`blob/qs.S`](blob/qs.S) (2270 bytes, 45 fixups) over `TcpdumpStatusBarItem::updateButtonDisplay()`,
+  which the repurposed item no longer needs: the item, the labels, the sound rows;
+- [`blob/qs2.S`](blob/qs2.S) (1415 bytes, 24 fixups) over `TcpdumpDropDownMenu::initUIMLLayout()`, which
+  it replaces: the dropdown's layout and the two Music outside rows.
 
-**Space.** 129 bytes are left. A new feature needs a second blob: `TcpdumpDropDownMenu::initUIMLLayout()`
-(2580 bytes) is dead past its first jump. 1.0.5 put its second blob `qs2` there.
+`gen.py` holds each blob to Ghidra's size for its host (3320 and 2580 bytes; `.dynsym` says 4037 and
+2803, which `verify.py` prints). [`blob/gen.py`](blob/gen.py) assembles both and writes the rule set, so
+never hand-edit the hex.
 
 | Site | Where | Change |
 |---|---|---|
@@ -128,8 +153,9 @@ the blob to 3320 bytes, Ghidra's size for that function; `.dynsym` says 4037, wh
 | create | `StatusBar::StatusBar` | the `RuntimeEnv::instance()+9` test's `je` → `nop nop`: the item is created on every car |
 | anchor | `StatusBar::StatusBar` | the item's `DropDownMenuStyle` argument loses its `xor edx,1` (3-byte nop), so it gets `rightHandDrive()` like the lock and profile items |
 | skip SystemLoad | `StatusBar::StatusBar` | `call operator new` → `jmp short` over the SystemLoad item's new, constructor and `addStatusItem` |
-| init | `TcpdumpDropDownMenu::initUIMLLayout()` | first bytes → `jmp menu_init` |
-| rows 0..7 | the slots `startAutoStopVariableTcpdump`, `startStopVariableTcpdump`, `startStopVariableTouchCapture`, `togglePerfReadout`, `frameMeterTopLeft`, `frameMeterBottomLeft`, `frameMeterBottomRight`, `frameMeterClose` | first bytes → `mov esi, i; jmp play` |
+| blob | `TcpdumpDropDownMenu::initUIMLLayout()` | `qs2`, entry `menu_init` at offset 0 |
+| rows 0, 3..8 | the slots `startAutoStopVariableTcpdump`, `togglePerfReadout`, `frameMeterTopLeft`, `frameMeterBottomLeft`, `frameMeterBottomRight`, `frameMeterClose`, `startStopFtracing` | first bytes → `mov esi, i; jmp play` |
+| rows 1, 2 | the slots `startStopVariableTcpdump`, `startStopVariableTouchCapture` | first bytes → `jmp qs2+music_toggle` / `jmp qs2+beta_toggle` |
 | refresh | `TcpdumpDropDownMenu::dumpTrace()` | first bytes → `jmp menu_refresh` (connected to the manager's `stateChanged()`, so the toggles' labels follow) |
 | fart hook | `FartSoundPlayer::getCommand()` | its first 7 bytes (`push r15; push r14; mov r15,rdi`) → `jmp fart_command; nop; nop` |
 | megaphone 0 dB | the static initializer that registers `ExternalSpeakerMaxExternalDBMegaphone` (unnamed; scope `sections: exec`, pinned by that value's GOT slot) | its default's 8-byte load `vmovsd xmm0,[rip+-5.0]` → `vxorps xmm0,xmm0,xmm0` + 4-byte nop: default 0.0 |
@@ -148,10 +174,10 @@ constant. `verify.py` checks:
 - stock loads -5.0, and the patched code loads 0.0;
 - the shared constant is unchanged.
 
-Rows: 0 Megaphone, 1 Music outside, 2 Fart, 3..7 USB sounds 0..4.
+Rows: 0 Megaphone, 1 Music outside, 2 Music outside (beta), 3 Fart, 4..8 USB sounds 0..4.
 
-Blob entries: `update` +0x0, `menu_init` +0x9f, `menu_refresh` +0x1a3, `play` +0x355,
-`fart_command` +0x47f.
+Blob entries: `qs`: `update` +0x0, `menu_refresh` +0x9f, `play` +0x293, `fart_command` +0x35c.
+`qs2`: `menu_init` +0x0, `music_toggle` +0x104, `beta_toggle` +0x108.
 
 - **`update`** (the item's `updateButtonDisplay()`; also run by the eight DataValues the item's
   constructor connects):
@@ -160,36 +186,71 @@ Blob entries: `update` +0x0, `menu_init` +0x9f, `menu_refresh` +0x1a3, `play` +0
     `Qt::UniqueConnection` (a no-op once connected), and shows the item;
   - if not: hides the item and re-runs in 2 s;
   - then shows or hides the dropdown's `+0x8b0` view like the stock code, and calls `menu_refresh`.
-- **`menu_init`**:
+- **`menu_init`** (`qs2`, the menu's `initUIMLLayout()` itself):
   - finds the 11 `ButtonView` slots of `TcpdumpDropdownContent` the stock way
     (`getSubViewByUIMarkupName` + `__dynamic_cast`) and hides all of them;
-  - keeps the first eight as rows (`menu+0x968..+0x9a0`), gives each the profile row style, and
+  - keeps the first nine as rows (`menu+0x968..+0x9a8`), gives each the profile row style, and
     connects its `tapped(ControlBase*)` to slot i.
   - The row pointers sit inside the twelve fields `menu+0x960..+0x9bf` that the menu's constructor
     zeroes (the menu is 0x9e0 bytes; a `SingleShotTimer` follows at `+0x9c0`).
   - Tesla's own label updaters (`updateEthTraceButtonDisplay`, `triggerStartStopButtonText`,
     `touchTriggerStartStopButtonText`, `updateFtraceButtonDisplay`) are connected only from the stock
-    `initUIMLLayout()`, so nothing else relabels the rows.
+    `initUIMLLayout()`, so nothing else relabels the rows. That matters for `menu+0x9b0`, the
+    Music outside flag: stock kept the Ftrace button there, and `updateFtraceButtonDisplay` reads it
+    as a `ButtonView*`; only the stock `initUIMLLayout()` connects that slot (`verify.py` checks the
+    string's only reference).
 - **`menu_refresh`**:
   - connects the manager's `stateChanged()` → the menu's `dumpTrace()` (now `menu_refresh`), with
     `Qt::UniqueConnection`;
   - row 0: "Megaphone", or "Stop megaphone" while `GUI_megaphoneActive` is set;
-  - row 1: "Music outside", or "Stop music outside" while `inPreviewState()` holds and the megaphone is
-    off;
-  - row 2: "Fart";
-  - rows 3..7: `QFileInfo::completeBaseName()` of Tesla's accepted USB file i (`manager+0x38`, a
+  - rows 1 and 2: "Music outside" and "Music outside (beta)". While `inPreviewState()` holds and the
+    megaphone is off, the row that started it (`menu+0x9b0`: 0 row 1, 1 row 2) reads "Stop music
+    outside" / "Stop music outside (beta)";
+  - row 3: "Fart";
+  - rows 4..8: `QFileInfo::completeBaseName()` of Tesla's accepted USB file i (`manager+0x38`, a
     `QList<QFileInfo>`, at most 5 counted); unused rows hide.
 - **`play`** (row i tapped), with no manager just the dismiss:
   - row 0: `stopMegaphone()` while `GUI_megaphoneActive` is set, else `startMegaphone()`;
-  - row 1: `stopPreview()` while music is on (as row 1's label), else
-    `previewSoundCollection(getSoundCollection("BoomBox"))`;
-  - row 2 and rows 3..7, in order:
+  - rows 1 and 2 never get here (their slots go to `qs2`);
+  - row 3 and rows 4..8, in order:
     1. for a USB row, re-checks it against the current list;
     2. `stopAllSoundPlayers()`;
     3. sets the manager's dynamic property `qsPendingUsbSound` = 0x100 for Fart, or the USB index + 1;
     4. `playSoundFromType(5)` (the fart player);
     5. sets the property back to 0;
   - then `dismiss()`es the dropdown.
+- **`music_toggle` / `beta_toggle`** (`qs2`, rows 1 / 2) → `music_row` with the row's choice (0 / 1):
+  - Music outside on (a preview state, not the megaphone) and started by this row: flag 0,
+    `stopPreview()`, then for the beta the marker off. Tesla's music goes off first, so the service
+    puts the stream back on the sink QtCar has just chosen (cabin).
+  - On, started by the other row: flag and marker follow this row, Tesla's music keeps playing;
+    `dumpTrace()` (= `menu_refresh`) redraws the labels, since no `stateChanged()` comes.
+  - Off: flag = this row, `previewSoundCollection(getSoundCollection("BoomBox"))`, then for the beta
+    the marker on.
+  - The marker is `Audio::asyncStreamEnable("qs-music-beta", "games", on, Exterior, 0, false)` on the
+    manager's `Audio` (`+0x10`), the call Tesla's sound players make, skipped while `GUI_audioReady`
+    is false (their guard). Then `dismiss()`.
+- **The service** (`bin/qs-music-beta.sh`, CoilShift `service` hook `musicbeta`, root, restart
+  always), every 250 ms while a marker is on or the beta runs, every second otherwise:
+  - reads `audioctl stream-dump`, and QtCar's `MEDIA_streamSink` from `com.tesla.CenterDisplay`
+    (the vehicle process answers `(false, '')` for it) only while needed;
+  - beta on = `games` enabled by `qs-music-beta` and `MEDIA_streamSink` 2. Then every `ROLE_MUSIC`
+    stream with a pcm on `SINK_EXTERIOR` gets `audioctl stream <owner> enable <stream> cabin` (QtCar
+    still believes it is outside, so the cabin volume stays frozen and the wheel keeps driving
+    `sink-volume exterior`), and the relay runs on its pcm:
+    `pw-record --target <pcm> … -P '{ stream.capture.sink=true }' -` → `gst-launch-1.0 -q fdsrc fd=0 !
+    rawaudioparse … ! <chain> ! … fdsink fd=1 sync=false` → `pw-play --target games … -`, three
+    processes over two FIFOs in `$CSDK_RUN`. The `chromium-app` sink's monitor has no
+    `monitor.channel-volumes`, so the capture is full scale whatever the wheel says. A source switch
+    re-swaps and moves the relay; a dead relay restarts (5 a minute, then Tesla's copy plays).
+  - otherwise the relay stops and the stream goes back to QtCar's sink (exterior while
+    `MEDIA_streamSink` is 2, else cabin), watched for 3 s for a late sink change. If Music outside
+    ended elsewhere while the marker stayed, the marker goes off too; a marker that never sees sink 2
+    goes off after 5 s; an Arcade game taking `games` ends the beta without touching it. On stop it
+    cleans up the same way; a run that died leaves the stream's name in `$CSDK_RUN`, and the next
+    run puts it back.
+  - Events go to `$CSDK_RUN/events.log` (`/run/coilshift/pkgs/io.github.ivan-prodanov.quick-sounds/`),
+    the relay's stderr to `relay.err` next to it.
 - **`fart_command`**:
   - **Armed for a USB sound:** takes the arm and re-checks the row. It looks up Tesla's sound `USB<i>`
     (`getSoundSource`, type 0x20) for the file's path and returns Tesla's fart pipeline for it with the
@@ -216,7 +277,8 @@ Blob entries: `update` +0x0, `menu_init` +0x9f, `menu_refresh` +0x1a3, `play` +0
   - The hook reads `/proc/1/mountinfo`, where runit lives. An update over 1.0.6 finds that noexec bind
     and deletes it before the `PUT`. If the result is still `noexec`, or the `PUT` fails, it deletes
     the overlay and logs a warning, so Tesla's own megaphone runs. It never fails the package.
-  - `hooks/remove.sh` deletes the overlay and the copy.
+  - `hooks/remove.sh` deletes the overlay and the copy, and turns the Music outside (beta) marker
+    off if `qs-music-beta` owns `games`.
 
 ## How it plays
 
@@ -270,10 +332,17 @@ Decomp refs (`../tesla-dump/2026.38.6/re/ghidra/decomp/libQtCarGUI.so.1.0.0.c`):
 ## Checks
 
 ```bash
-python3 -I -B quick-sounds/blob/gen.py --check   # the rule set matches qs.S
+python3 -I -B quick-sounds/blob/gen.py --check   # the rule set matches qs.S and qs2.S
 python3 -I -B quick-sounds/blob/verify.py        # applies the change list to a copy and checks it
 quick-sounds/test/hooks.sh                       # the megaphone overlay hooks, on a stub car API
+quick-sounds/test/music-beta.sh                  # the Music outside (beta) service, on a fake car (~35 s)
 ```
+
+`test/music-beta.sh` runs the service against a fake `audioctl` (stream-dump's own format), a fake
+`gdbus` and fake relay programs, playing QtCar and the row itself. Its cases: idle, start (the exact
+relay commands), source switch, the stock row taking over, Music outside stopped elsewhere, the
+restore race and its guard window, an unreadable `MEDIA_streamSink`, the stale-marker grace, an Arcade
+takeover, a dead relay, stop, radio, a restart's restore, and the remove hook's marker cleanup.
 
 `test/hooks.sh` runs the hooks against a stub car API and a fake `/proc/1/mountinfo`:
 - a fresh install binds the 0755 copy;
@@ -290,17 +359,23 @@ Run against the 1.0.6 hook, it fails 8 of its checks.
 - **Writes:** the blob writes memory only to:
   - its own stack;
   - QString reference counts;
-  - the menu's row pointers;
+  - the menu's row pointers and its Music outside flag (`qs2`);
   - the returned QString's slot.
 
   The destination operand is taken at parenthesis depth 0, so indexed stores are checked too.
 - **Prefixes:** a prefix objdump prints on its own line (`lock`) belongs to the next instruction, so a
   branch into the middle of a locked instruction fails.
-- **Entries:** each entry exists and starts an instruction.
+- **Entries:** each entry exists and starts an instruction; `qs2` sits at `initUIMLLayout()` with
+  `menu_init` at offset 0.
+- **Music outside (beta):** the toggles pass 0 / 1 to `music_row`; it calls Tesla's preview pair, the
+  marker, `dumpTrace` and `dismiss`, stops Tesla's music before the marker and starts it before the
+  marker; the stream call's arguments (client `qs-music-beta`, stream `games`, sink 2, the manager's
+  `Audio`, the `GUI_audioReady` guard); no blob names 1.0.5's stream or Tesla's client; the two menu
+  fields (`+0x9a8`, `+0x9b0`) are zeroed by the constructor and used by no stock code that still runs.
 - **`play`:**
   - it calls `stopAllSoundPlayers`, the arm, `playSoundFromType(5)` and the disarm, in that order;
-  - it calls Tesla's `startMegaphone`, `stopMegaphone`, `previewSoundCollection` and `stopPreview`
-    for the toggles.
+  - it calls Tesla's `startMegaphone` and `stopMegaphone` for the Megaphone toggle, and no longer
+    `previewSoundCollection` (the Music outside rows are `qs2`'s).
 - **`fart_command`:**
   - it takes the arm, re-checks the row and sets the level to 0 dB;
   - its fallback replays exactly `push r15; push r14; mov r15,rdi` and jumps to `getCommand()+7`;
@@ -350,14 +425,33 @@ PLT stubs are named through their GOT slot and `.rela.plt`, never through objdum
   `bin/megaphone` first: it needs no UI restart.
 - M5: after a reboot of the car computer, M1 again: the copy and the overlay come back by themselves.
 
+**Music outside (beta), on 1.1.0** (after a UI restart; music playing from a web app first, then
+Spotify or USB). Over SSH, `cat /run/coilshift/pkgs/io.github.ivan-prodanov.quick-sounds/events.log`
+and `audioctl stream-dump`:
+- B1: tap Music outside (beta). The cabin keeps playing at the same volume; outside is clearly louder
+  than with Music outside; the wheel changes only the outside level. The events log shows the swap and
+  `relay on`; `stream-dump` shows the music stream on `SINK_CABIN`, `games` on `SINK_EXTERIOR` owned
+  by `qs-music-beta`, `megaphone_active 0`.
+- B2: tap Stop music outside (beta). Outside goes quiet at once; the cabin plays on. `games` is off,
+  the music stream on `SINK_CABIN`, no `pw-record` / `gst-launch-1.0` / `pw-play` left (`ps`).
+- B3: switch rows while it plays: beta → Music outside (outside drops to Tesla's plain copy, no gap in
+  the cabin) and back. The labels follow.
+- B4: change the music source during the beta (web app → Spotify → USB): outside follows, louder, and
+  only once (no plain copy underneath). FM/XM radio: Tesla's plain copy.
+- B5: stop it from the Boombox screen's own button during the beta: outside stops within half a second,
+  `games` goes off, the music stays in the cabin.
+- B6: Music outside (row 1) behaves exactly as on 1.0.8.
+- B7: restart the UI during the beta: afterwards no relay runs, the music is on QtCar's sink, and the
+  menu reads Music outside / Music outside (beta).
+
 **Before the first tap on a new UI build:** arm a crash watcher first. The log-cleanup mod empties
 `/var/log/*/current`, so copy `/var/log/qtcar/current` the moment crashloghelper logs a `SIGNAL`.
-1.0.5's crash site was lost this way. 1.0.8 adds one byte-rule site: a static initializer's
-8-byte load, run once at UI start.
+1.0.5's crash site was lost this way. 1.1.0's beta row calls `Audio::asyncStreamEnable` from the
+UI, one of the two suspects of 1.0.5's crash (the other, a `QProcess`, is gone).
 
 **Parked:**
 - Q1: the icon shows after a UI restart, with and without the stick, and looks right in both themes.
-  Without the stick the menu lists only Megaphone, Music outside and Fart. Nothing plays at UI start, on
+  Without the stick the menu lists only Megaphone, Music outside, Music outside (beta) and Fart. Nothing plays at UI start, on
   inserting the stick or on opening the menu.
 - Q2: the USB rows match the stick's `Boombox` files (5 at most) and update while the menu is open. A tap
   plays once, loud, outside only: nothing on the cabin speakers, even at a high media volume. A second
@@ -408,16 +502,20 @@ PLT stubs are named through their GOT slot and `.rela.plt`, never through objdum
 
 ## Files
 
-- `blob/qs.S`: the blob source.
+- `blob/qs.S`, `blob/qs2.S`: the blob sources; `blob/common.h`: what they share.
 - `blob/gen.py`: writes the rule set.
 - `blob/verify.py`: the offline checks.
 - `coilshift/io.github.ivan-prodanov.quick-sounds/`: the package. `tools/build.sh` builds it into
   `dist/public/`.
-  - `coilshift.json`: the manifest (capabilities `byte_rules:browser-ui` and `overlay`);
+  - `coilshift.json`: the manifest (capabilities `byte_rules:browser-ui`, `overlay` and `service`);
   - `rules/quick_sounds.json`: the byte rules, written by `gen.py`;
   - `bin/megaphone`: the megaphone script with the chain;
-  - `hooks/apply.sh`, `hooks/remove.sh`: add and drop the megaphone overlay;
+  - `bin/qs-music-beta.sh`: the Music outside (beta) service;
+  - `hooks/apply.sh`, `hooks/remove.sh`: add and drop the megaphone overlay (remove also turns the
+    beta's marker off);
   - `lib/csdk.sh`: the car API helper.
 - `test/hooks.sh`: the behaviour test of the megaphone overlay hooks.
+- `test/music-beta.sh`: the behaviour test of the Music outside (beta) service.
+- `MUSIC-OUTSIDE-BETA.md`, `PLAN-music-outside-beta.md`: the 1.1.0 design and plan.
 - `MUSIC-OUTSIDE.md`: the failed 1.0.5 attempt at Music outside through the chain, and what a working
   version needs.
