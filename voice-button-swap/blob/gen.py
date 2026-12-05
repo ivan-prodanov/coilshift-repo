@@ -108,7 +108,10 @@ def rule_set():
     return {
         "schema": 2,
         "role": "browser-ui",
-        "live": "hot",
+        # restart, not hot: the patched code runs on every press, but on the owner's car CoilShift never
+        # wrote a hot rule set into the running UI and then did not restart it either, so neither install
+        # nor uninstall took effect until a manual reboot. With restart CoilShift restarts the UI itself.
+        "live": "restart",
         "requires_symbols": [METACALL, PRESSED, HELD, HINT],
         "sites": [
             # optional: each blob places only on its own build (see HINT_PROLOGUE)

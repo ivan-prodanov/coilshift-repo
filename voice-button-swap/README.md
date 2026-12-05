@@ -7,8 +7,12 @@ assistant changes. Once one is open, the button behaves exactly as stock.
 > **Status: offline-verified on 2026.38.6 and 2026.8.6 (2026-11-26) and 2026.32.7 (2026-12-05).
 > Tried on the owner's 2026.38.6 car (2026-11-26): works after a UI restart.**
 > Durable form only: CoilShift package `io.github.ivan-prodanov.voice-button-swap` (byte rules,
-> role `browser-ui`, `live: hot`). There is no `.sh` live patcher. 1.0.0 was 38.6-only; 1.1.0 adds
-> 2026.8.6 and the owner's description; 1.2.0 adds 2026.32.7 (1.1.0 refused it whole: see below).
+> role `browser-ui`, `live: restart`). There is no `.sh` live patcher. 1.0.0 was 38.6-only; 1.1.0 adds
+> 2026.8.6 and the owner's description; 1.2.0 adds 2026.32.7 (1.1.0 refused it whole: see below);
+> 1.2.1 has CoilShift restart the touchscreen itself (`live: restart` instead of `hot`). Under `hot`,
+> CoilShift never wrote the change into the running UI on the owner's car and did not restart it either,
+> so an install (2026-11-26) and an uninstall (2026-12-05) each took effect only after a manual
+> touchscreen reboot. The change list is the same as 1.2.0's on every build.
 > Design: [DESIGN.md](DESIGN.md). Plan: [PLAN.md](PLAN.md).
 
 ## Behaviour

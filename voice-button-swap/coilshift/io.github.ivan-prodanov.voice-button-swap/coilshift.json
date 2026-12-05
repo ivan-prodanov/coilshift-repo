@@ -1,7 +1,7 @@
 {
     "schema": 1,
     "id": "io.github.ivan-prodanov.voice-button-swap",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "sdk": ">=1.0 <2",
     "title": "Voice Button Swap",
     "summary": "Single tap starts Grok, long press the legacy assistant. Everything else works as before. Requires restart.",

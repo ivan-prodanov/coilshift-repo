@@ -34,7 +34,7 @@ The card's "Long press for Grok" hint is hidden (owner's pick): it would contrad
    handler keeps all its own gates (phone, dog mode, voice-rec allowed, Grok on/off). Direct
    C++ callers (keyboard mic, media settings, `processButtonAction`) are untouched.
 
-**Constraints.** CoilShift byte rules v2, role `browser-ui`, `live: hot`; build 2026.38.6
+**Constraints.** CoilShift byte rules v2, role `browser-ui`, `live: hot` (`restart` since 1.2.1); build 2026.38.6
 (2026.8.6 is frozen). The blob reads DataValue fields the stock code reads under a lock
 (bool at +0x49; enum valid bit +0x34&1, value +0x4c) without the lock: single aligned
 loads on the UI thread that writes them.

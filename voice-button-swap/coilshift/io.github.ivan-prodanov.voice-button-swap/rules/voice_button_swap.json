@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "role": "browser-ui",
-  "live": "hot",
+  "live": "restart",
   "requires_symbols": [
     "_ZN19VoiceControlHandler18qt_static_metacallEP7QObjectN11QMetaObject4CallEiPPv",
     "_ZN19VoiceControlHandler18voiceButtonPressedEv",
