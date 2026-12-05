@@ -4,10 +4,11 @@ Steering-wheel voice button: a **short press starts Grok**, a **long press start
 voice assistant** (stock 2026.38.6 is the other way round). Only the press that *starts* an
 assistant changes. Once one is open, the button behaves exactly as stock.
 
-> **Status: built and offline-verified on 2026.38.6 and 2026.8.6 (2026-11-26); not yet tried on the car.**
+> **Status: offline-verified on 2026.38.6 and 2026.8.6 (2026-11-26) and 2026.32.7 (2026-12-05).
+> Tried on the owner's 2026.38.6 car (2026-11-26): works after a UI restart.**
 > Durable form only: CoilShift package `io.github.ivan-prodanov.voice-button-swap` (byte rules,
 > role `browser-ui`, `live: hot`). There is no `.sh` live patcher. 1.0.0 was 38.6-only; 1.1.0 adds
-> 2026.8.6 and the owner's description.
+> 2026.8.6 and the owner's description; 1.2.0 adds 2026.32.7 (1.1.0 refused it whole: see below).
 > Design: [DESIGN.md](DESIGN.md). Plan: [PLAN.md](PLAN.md).
 
 ## Behaviour
@@ -39,10 +40,29 @@ The same mechanism, with a smaller blob (`vbswap86`, assembled with `-DFW_2026_8
 - The same slot stubs (8.6 va `0x1edc130` short press, `0x1edc120` hold) and the same hint function
   (va `0x27f7070`, 136 bytes).
 
-**Which blob goes where:** the SDK ignores `when` on a blob site. So each blob's `prologue` check
-includes the hint function's `lea rdi,[rip+"grok"]` displacement, which differs between the builds.
-The jump forms pick their blob with `when` (`CarAssistClient::asyncVoiceButtonHeld` exists only on
-38.6, `VoiceControlHandler::onAudioIntensityLevel` only on 8.6).
+## 2026.32.7
+
+The 2026.38.6 blob (`vbswap`), unchanged. On 32.7, `voiceButtonPressed`, `voiceButtonHeld` and
+`isAssistantVoiceAllowed` are the same code as on 38.6 (only addresses differ), with the same
+confirmation check (`GUI_voiceCommandApprovalState` +0x34 bit 0, +0x4c == 1), the same Grok-blocked
+test (reasons 2 and 3) and the same bool reads at +0x49. The hint function is 136 bytes (va
+`0x2f29850`); the short-press stub is va `0x3e87620`, the hold stub `0x3e87610`.
+
+1.1.0 refused 32.7 whole (`blob vbswap is not placed`, so nothing changed and the button stayed
+stock): `vbswap`'s prologue check included 38.6's lea displacement (`d95520ff`; 32.7 has `220225ff`).
+
+**Which blob goes where:** the SDK ignores `when` on a blob site and allows two blobs per rule set,
+so the `prologue` checks decide. `vbswap86`'s includes 8.6's `lea rdi,[rip+"grok"]` displacement, so
+it lands on 8.6 alone. `vbswap`'s stops before the displacement (`push r14; push rbx; lea rdi,`), so
+it lands on 38.6 and 32.7, and never on 8.6: it reads `GUI_voiceCommandApprovalState`, which 8.6 does
+not have, so its fixups do not resolve there. The jump forms pick their blob with `when`
+(`CarAssistClient::asyncVoiceButtonHeld` exists on 38.6 and 32.7, `VoiceControlHandler::onAudioIntensityLevel`
+only on 8.6).
+
+A later build of the 38.6 line whose stubs and hint function keep this shape takes `vbswap` too.
+`tools/build.sh` shows such a build's result but enforces only builds with a row in
+`rules-digests.tsv`, after their handlers were compared as above. A build with another shape
+(2026.14.3: a 16-byte hint function, stubs 8 bytes apart) is refused whole.
 
 **Offline check, 2026-11-26:** the 8.6 change list applied to a copy and disassembled. objdump's PLT
 labels are right on 8.6, and I resolved them independently through `.rela.plt`. Both stubs reach the

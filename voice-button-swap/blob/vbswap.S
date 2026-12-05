@@ -1,8 +1,8 @@
 /*
- * voice-button-swap: the code blob the rule set places in libQtCarGUI (2026.38.6).
+ * voice-button-swap: the code blob the rule set places in libQtCarGUI (2026.38.6, 2026.32.7).
  *
  * Where it lives: over SteeringWheelLongPressVoiceHintView::currentLongPressVoiceAction()
- * (128 bytes). Its first three bytes stay that function, now `return 0` (LongPressVoiceAction
+ * (128 bytes on 2026.38.6, 136 on 2026.32.7). Its first three bytes stay that function, now `return 0` (LongPressVoiceAction
  * none), which hides the card's "Long press for Grok" hint. The library has no int3 padding,
  * so this function, which the package wants dead anyway, holds the rest of the code.
  *
@@ -23,7 +23,9 @@
  * at +0x34 bit 0 and its value at +0x4c. The reads are unlocked single loads on the UI
  * thread, which is the thread that writes these values.
  *
- * Builds: assembled twice. The 2026.38.6 blob is the default. With -DFW_2026_8_6 the
+ * Builds: assembled twice. The default blob serves 2026.38.6 and 2026.32.7: their
+ * voiceButtonPressed, voiceButtonHeld and isAssistantVoiceAllowed are the same code (checked
+ * 2026-12-05), and so are the DataValue reads above. With -DFW_2026_8_6 the
  * confirmation and Grok-blocked checks are left out: 2026.8.6 has no voice-command
  * confirmation (no GUI_voiceCommandApprovalState) and its hold handler has no
  * isAssistantVoiceAllowed() gate, so the short press mirrors it.

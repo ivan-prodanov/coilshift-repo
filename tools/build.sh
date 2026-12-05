@@ -11,8 +11,8 @@
 #                             `csdk repo build`, ready to upload to a public HTTPS host
 #
 # FW_LIBS="build=/path/libQtCarGUI.so.1.0.0 ..." lists the firmware builds every rule set
-# is tested against (default: the 2026.8.6 and 2026.38.6 dumps in FW_DUMP, from local.env,
-# or ../tesla-dump next to this repo). The
+# is tested against (default: the 2026.8.6 and 2026.38.6 dumps and the lone 2026.32.7 library in
+# FW_DUMP, from local.env, or ../tesla-dump next to this repo). The
 # first is the primary build (the car's): every rule set must have a recorded digest there.
 # On the others a rule set is supported only once a row for it is in rules-digests.tsv
 # (added by hand after the build's gates were checked); without one its result is shown,
@@ -36,7 +36,7 @@ harness="$root/tools/bin/csdk-harness"
 [ -x "$csdk" ] && [ -x "$harness" ] || "$root/tools/get-csdk.sh"
 [ -f "$root/local.env" ] && . "$root/local.env"
 dump=${FW_DUMP:-$root/../tesla-dump}
-FW_LIBS=${FW_LIBS:-"2026.8.6-amd=$dump/2026.8.6/usr/tesla/UI/lib/libQtCarGUI.so.1.0.0 2026.38.6=$dump/2026.38.6/usr/tesla/UI/lib/libQtCarGUI.so.1.0.0"}
+FW_LIBS=${FW_LIBS:-"2026.8.6-amd=$dump/2026.8.6/usr/tesla/UI/lib/libQtCarGUI.so.1.0.0 2026.38.6=$dump/2026.38.6/usr/tesla/UI/lib/libQtCarGUI.so.1.0.0 2026.32.7=$dump/2026.32.7/libQtCarGUI.so.1.0.0-2026.32.7"}
 digests="$root/rules-digests.tsv"
 
 # Packages whose csdk lint warnings are known and accepted (csdk has no way to silence one),
@@ -191,7 +191,7 @@ for m in "$root"/*/coilshift/*/coilshift.json; do
                 echo "   $fw: $result (no row in rules-digests.tsv: not supported on this build yet)"
                 continue
             fi
-            printf '%s\n' "$out" | sed "s/^  /     /; s|^[^ ].*libQtCarGUI.so.1.0.0:|   $fw:|"
+            printf '%s\n' "$out" | sed "s/^  /     /; s|^[^ ].*libQtCarGUI.so.1.0.0[^:]*:|   $fw:|"
             printf '%s\t%s\t%s\t%s\n' "$fw" "$sha" "$rel" "$result" >> "$new_digests"
             [ "$record" = 1 ] && continue
             if [ -z "$want" ]; then

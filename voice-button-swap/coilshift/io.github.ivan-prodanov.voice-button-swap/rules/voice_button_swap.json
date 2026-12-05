@@ -10,7 +10,7 @@
   ],
   "sites": [
     {
-      "name": "blob/vbswap.S (2026.38.6) over currentLongPressVoiceAction: returns none (hides 'Long press for Grok'), then the idle test and the two gesture entries",
+      "name": "blob/vbswap.S (2026.38.6, 2026.32.7) over currentLongPressVoiceAction: returns none (hides 'Long press for Grok'), then the idle test and the two gesture entries",
       "blob": "vbswap",
       "required": false
     },
@@ -88,7 +88,7 @@
       "hex": "31c0c3488b05000000008b404c83e80283f801760be81b0000000f8400000000e900000000e80b0000000f8400000000e900000000488b0500000000f6403401740683784c017433488b0500000000807849007526488b0500000000807849007519488b050000000080784900750c488b050000000080784900c30c01c3",
       "place": "symbol_start",
       "symbol": "_ZN35SteeringWheelLongPressVoiceHintView27currentLongPressVoiceActionEv",
-      "prologue": "415653488d3dd95520ff",
+      "prologue": "415653488d3d",
       "fixups": [
         {
           "at": 6,

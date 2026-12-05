@@ -24,12 +24,15 @@ HELD = "_ZN19VoiceControlHandler15voiceButtonHeldEv"
 PRESS_STARTED = "_ZN19VoiceControlHandler23voiceButtonPressStartedEv"
 RELEASED_AFTER_HOLD = "_ZN19VoiceControlHandler28voiceButtonReleasedAfterHoldEv"
 HINT = "_ZN35SteeringWheelLongPressVoiceHintView27currentLongPressVoiceActionEv"
-ONLY_38_6 = "_ZN15CarAssistClient20asyncVoiceButtonHeldEv"       # 2026.38.6 defines it, 2026.8.6 does not
-ONLY_8_6 = "_ZN19VoiceControlHandler21onAudioIntensityLevelEid"  # 2026.8.6 defines it, 2026.38.6 does not
-# currentLongPressVoiceAction starts push r14; push rbx; lea rdi,[rip+"grok"]. The lea's displacement
-# differs per build, so each blob's prologue check pins it to its own build: the SDK ignores `when` on
-# a blob site, and without this both blobs would land on 2026.38.6.
-HINT_PROLOGUE = {"vbswap": "415653488d3dd95520ff", "vbswap86": "415653488d3d160e5101"}
+ONLY_38_6 = "_ZN15CarAssistClient20asyncVoiceButtonHeldEv"       # 2026.38.6 and 2026.32.7 define it, 2026.8.6 does not
+ONLY_8_6 = "_ZN19VoiceControlHandler21onAudioIntensityLevelEid"  # 2026.8.6 defines it, 2026.38.6 and 2026.32.7 do not
+# currentLongPressVoiceAction starts push r14; push rbx; lea rdi,[rip+"grok"] on every build. The SDK
+# ignores `when` on a blob site and allows only two blobs, so the prologue checks decide which blob lands:
+# - vbswap checks only the instruction bytes before the lea's displacement, so it lands on 2026.38.6
+#   and 2026.32.7 (whose handlers are the same code). It cannot land on 2026.8.6: it reads
+#   GUI_voiceCommandApprovalState, which 2026.8.6 does not have, so its fixups do not resolve there.
+# - vbswap86 also checks the displacement (2026.8.6's), so it lands on 2026.8.6 alone.
+HINT_PROLOGUE = {"vbswap": "415653488d3d", "vbswap86": "415653488d3d160e5101"}
 NOP11 = "66662e0f1f840000000000"  # the padding between qt_static_metacall's tail-jump stubs
 
 R_X86_64_PC32, R_X86_64_PLT32 = 2, 4
@@ -95,7 +98,8 @@ def blob(name, defines, size):
 
 def rule_set():
     plt = lambda s: "{rel:plt:%s}" % s
-    # (blob name, cpp defines, currentLongPressVoiceAction st_size, a symbol only that build defines)
+    # (blob name, cpp defines, smallest currentLongPressVoiceAction st_size, a symbol only those builds define)
+    # vbswap: 128 bytes on 2026.38.6, 136 on 2026.32.7
     builds = [("vbswap", (), 128, ONLY_38_6), ("vbswap86", ("FW_2026_8_6",), 136, ONLY_8_6)]
     short_forms = [{"when": {"symbol": only}, "find": f"e9{plt(PRESSED)} {NOP11} e9{plt(PRESS_STARTED)}",
                     "span": [0, 5], "replace": "e9{rel:blob:%s+press}" % name} for name, _, _, only in builds]
@@ -110,7 +114,7 @@ def rule_set():
             # optional: each blob places only on its own build (see HINT_PROLOGUE)
             *({"name": f"blob/vbswap.S ({label}) over currentLongPressVoiceAction: returns none (hides 'Long press for Grok'), then the idle test and the two gesture entries",
                "blob": name, "required": False}
-              for (name, _, _, only), label in zip(builds, ("2026.38.6", "2026.8.6"))),
+              for (name, _, _, only), label in zip(builds, ("2026.38.6, 2026.32.7", "2026.8.6"))),
             {"name": "short press (qt_static_metacall slot 11, voiceButtonPressed) goes through the blob's press entry",
              "scope": {"symbol": METACALL}, "patched": "refuse", "forms": short_forms},
             {"name": "hold (qt_static_metacall slot 12, voiceButtonHeld) goes through the blob's held entry",
