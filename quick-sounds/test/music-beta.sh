@@ -8,6 +8,8 @@
 #     ("-" = no pcm line). The fake audioctl prints them the way `audioctl stream-dump` does
 #     (flag lines first, then one "stream: NAME" block of tab-indented fields per stream), and
 #     applies and logs `stream OWNER enable NAME SINK` / `stream OWNER disable NAME`.
+#   - $WORK/audiod_down makes audioctl fail with no output (audiod unreachable); every
+#     stream-dump is counted in $WORK/dumps.log (audiod writes each one to its syslog).
 #   - QtCar's MEDIA_streamSink is $WORK/sink (1 cabin, 2 exterior; "x" = unreadable). Only
 #     com.tesla.CenterDisplay answers it; a read elsewhere is an error.
 #   - pw-record, gst-launch-1.0 and pw-play log their arguments (and PIPEWIRE_RUNTIME_DIR) and
@@ -43,8 +45,10 @@ EOF
 cat > "$work/fake/audioctl" <<'EOF'
 #!/bin/bash
 S="$WORK/streams"
+[ -e "$WORK/audiod_down" ] && exit 1
 case "${1-}" in
     stream-dump)
+        echo dump >> "$WORK/dumps.log"
         printf 'megaphone_active: 0\nexterior_active: 1\nsink_volume.exterior: -15.000000\n\n'
         while read -r n o r e p s d; do
             [ -n "$n" ] || continue
@@ -114,9 +118,9 @@ tesla_on() { media_sink 2; stream "$1" master-source-controller ROLE_MUSIC 1 "$1
 fresh() { # fresh: a car with chromium-app playing in the cabin, no service, empty logs
     stop_svc
     for f in "$work"/pid.*; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
-    rm -rf "$work/run" "$work"/pid.* "$work/streams"
+    rm -rf "$work/run" "$work"/pid.* "$work/streams" "$work/audiod_down"
     mkdir -p "$work/run"
-    : > "$work/streams"; : > "$work/audioctl.log"; : > "$work/relay.log"; : > "$work/gdbus.log"; : > "$work/api"
+    : > "$work/streams"; : > "$work/audioctl.log"; : > "$work/relay.log"; : > "$work/gdbus.log"; : > "$work/api"; : > "$work/dumps.log"
     stream chromium-app master-source-controller ROLE_MUSIC 1 chromium-app SINK_CABIN SINK_DEV_MEDIA0
     stream tdm-diagnostic audiod ROLE_DIAGNOSTIC 1 - SINK_NONE SINK_DEV_NONE
     media_sink 1
@@ -149,13 +153,18 @@ same() { # same WHAT EXPECTED ACTUAL
         echo "FAIL $1"; printf '     expected: %s\n     got:      %s\n' "$2" "$3" | sed 's/$/|/'; fails=$((fails + 1)); fi
 }
 
-# idle: chromium-app in the cabin, no marker: nothing sent, no relay, QtCar read once at most (startup)
+# idle: chromium-app in the cabin, no marker: nothing sent, no relay; past the startup sweep
+# (QS_STALE) audiod isn't asked at all while QtCar's MEDIA_streamSink isn't 2: every stream-dump
+# lands in audiod's syslog (6.7 KB each, measured on the car 2026-12-05)
 fresh
 start_svc
 sleep 1
 same "idle: nothing sent to audiod" "" "$(sent)"
 check "idle: no relay" relay_off
-check "idle: MEDIA_streamSink not polled without a marker" [ "$(grep -c . "$work/gdbus.log")" -le 1 ]
+sleep 1.5
+: > "$work/dumps.log"
+sleep 1
+same "idle: no stream-dump while Music outside is off" 0 "$(grep -c . "$work/dumps.log")"
 
 # start: Tesla's Music outside on (chromium-app exterior, sink 2), then the marker
 tesla_on chromium-app
@@ -278,6 +287,18 @@ sleep 0.8
 check "relay_died: relay runs again" relay_on
 same "relay_died: restarted once" $((n + 1)) "$(starts)"
 
+# audiod_down: audiod doesn't answer for a moment during the beta: nothing changes, and when it
+# answers again the beta goes on (spotify still in the cabin, relay running)
+take_sent >/dev/null
+touch "$work/audiod_down"
+sleep 0.8
+check "audiod_down: relay still runs" relay_on
+rm -f "$work/audiod_down"
+sleep 0.6
+same "audiod_down: nothing sent" "" "$(take_sent)"
+check "audiod_down: relay runs after audiod is back" relay_on
+same "audiod_down: spotify still in the cabin" SINK_CABIN "$(sink_of spotify)"
+
 # term: the service stops during the beta: relay gone, spotify back on QtCar's sink
 stop_svc
 check "term: relay gone" relay_off
@@ -293,6 +314,40 @@ start_svc
 sleep 1
 same "radio: nothing sent" "" "$(sent)"
 check "radio: no relay" relay_off
+# radio_left: switch to spotify while audiod keeps FM enabled on the exterior: spotify's copy
+# goes through the relay (FM is the old source)
+tesla_on spotify
+sleep 0.8
+same "radio_left: spotify goes cabin-only" "enable master-source-controller spotify cabin" "$(take_sent)"
+check "radio_left: relay runs" relay_on
+sleep 0.6
+check "radio_left: relay still runs" relay_on
+# radio_back: QtCar drops FM, then turns it on again (spotify stays enabled in the cabin): FM is
+# the new source, the relay stops and Tesla's own FM copy plays
+stream radio master-source-controller ROLE_MUSIC 0 none SINK_EXTERIOR SINK_DEV_MEDIA0
+sleep 0.5
+check "radio_back: relay runs while FM is off" relay_on
+stream radio master-source-controller ROLE_MUSIC 1 none SINK_EXTERIOR SINK_DEV_MEDIA0
+sleep 0.5
+check "radio_back: FM again: relay gone" relay_off
+same "radio_back: nothing sent" "" "$(take_sent)"
+
+# unread_end: the beta ends while QtCar doesn't answer (the stock row takes over): the stream stays
+# in the cabin until QtCar answers, then goes to its sink (2: outside)
+fresh
+tesla_on spotify
+marker_on
+start_svc
+sleep 0.8
+same "unread_end: spotify cabin-only" "enable master-source-controller spotify cabin" "$(take_sent)"
+media_sink x
+marker_off
+sleep 0.6
+check "unread_end: relay gone" relay_off
+same "unread_end: nothing sent while QtCar is silent" "" "$(take_sent)"
+media_sink 2
+sleep 0.6
+same "unread_end: QtCar answers 2: spotify back outside" "enable master-source-controller spotify exterior" "$(take_sent)"
 
 # startup_restore: a service killed mid-beta left chromium-app in the cabin; marker gone, sink 2
 fresh

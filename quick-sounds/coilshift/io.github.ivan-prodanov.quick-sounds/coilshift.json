@@ -1,7 +1,7 @@
 {
     "schema": 1,
     "id": "io.github.ivan-prodanov.quick-sounds",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "sdk": ">=1.0 <2",
     "title": "Quick Sounds",
     "summary": "Top-bar speaker button: Megaphone and Music outside toggles, Music outside (beta) as loud as the menu sounds, a Fart and your USB Boombox sounds, loud and outside only (in gear with Fart in Drive). Megaphone gets louder everywhere. Shows after the next touchscreen restart.",

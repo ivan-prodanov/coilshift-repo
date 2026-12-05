@@ -1,6 +1,6 @@
 # Music outside (beta): design
 
-**Status: built as Quick Sounds 1.1.0, 2026-12-05 (not published yet; car checks B1-B7 in README.md).
+**Status: published as Quick Sounds 1.1.0 and 1.1.1 (review fixes), 2026-12-05 (car checks B1-B7 in README.md).
 Proven by hand over SSH on 2026.38.6 the same day ("yes, works").** Replaces the failed 1.0.5 attempt
 described in `MUSIC-OUTSIDE.md`. What the build changed from this design: a beta Stop turns Tesla's
 music off before the marker; the menu flag is `menu+0x9b0` and the ninth row's pointer `+0x9a8`; the

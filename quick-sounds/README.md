@@ -11,8 +11,9 @@ The Fart and USB sounds play **once on the outside speaker only**, at full volum
 (in gear too, with fart-in-drive installed). The megaphone gets the same chain everywhere. The horn, the
 Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 
-> **Status: 1.1.0 built 2026-12-05: Music outside (beta), not published yet. 1.0.8 published
-> 2026-12-05 (owner: the megaphone "works perfectly").**
+> **Status: 1.1.1 published 2026-12-05: Music outside (beta), not yet tried on the car (1.1.0
+> published the same day, an hour earlier). 1.0.8 published 2026-12-05 (owner: the megaphone "works
+> perfectly").**
 > - 1.0.0 to 1.0.3 (the USB rows only) were published 2026-11-29 and tested parked; the owner calls
 >   1.0.3's loudness perfect.
 > - 1.0.4 added the Megaphone, Music outside and Fart rows, and the megaphone overlay (published
@@ -32,7 +33,11 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
 >   outside level) with the outside copy through the loudness chain, played by a new root service.
 >   The recipe was proven by hand over SSH first ("yes, works"). Design:
 >   [MUSIC-OUTSIDE-BETA.md](MUSIC-OUTSIDE-BETA.md); plan: [PLAN-music-outside-beta.md](PLAN-music-outside-beta.md).
-> - Next: publish 1.1.0 (after asking the owner), arm a crash watcher, then car checks B1-B7 below.
+> - 1.1.1 (the final review of 1.1.0, published right after it): the service no longer asks audiod
+>   for its streams while Music outside is off (audiod writes every `stream-dump` to its syslog,
+>   6.7 KB each, measured on the car), keeps a stream it moved until QtCar and audiod answer, and
+>   follows a switch away from FM when audiod keeps the FM stream on. Menu bytes unchanged.
+> - Next: car checks B1-B7 below, with the crash watcher armed (`/run/claude-qs-watch`).
 >
 > Durable form only: CoilShift package `io.github.ivan-prodanov.quick-sounds` (byte rules, role
 > `browser-ui`, `live: restart`: the status bar is built when the UI starts, so the button shows after
@@ -84,8 +89,9 @@ Horn/Lock/Boombox sound settings and Replace Horn are not changed.
     changes. Either Stop, or the Boombox screen's own button, ends it.
   - A source switch is followed (QtCar puts the new stream outside; the service moves it and the
     copy follows). FM/XM radio has no pcm to tap: Tesla's own copy plays.
-  - When it ends, the copy stops within a quarter second and the music stream goes back to the sink
-    QtCar wants. A UI restart or a QtCar that stops answering ends it too.
+  - When it ends, the copy stops within half a second and the music stream goes back to the sink
+    QtCar wants (when QtCar or audiod doesn't answer, on a later tick). A UI restart or a QtCar that
+    stops answering ends it too.
 - **Fart** (row 3) plays through the fart player with `qsPendingUsbSound` = 0x100: `fart_command` calls
   Tesla's own `getCommand()` (its saved or random fart), then splices the chain in with
   `QString::replace(" ! audioconvert ! audioresample ! ", " ! audioconvert ! audio/x-raw,format=F32LE !
@@ -232,8 +238,10 @@ Blob entries: `qs`: `update` +0x0, `menu_refresh` +0x9f, `play` +0x293, `fart_co
     is false (their guard). Then `dismiss()`.
 - **The service** (`bin/qs-music-beta.sh`, CoilShift `service` hook `musicbeta`, root, restart
   always), every 250 ms while a marker is on or the beta runs, every second otherwise:
-  - reads `audioctl stream-dump`, and QtCar's `MEDIA_streamSink` from `com.tesla.CenterDisplay`
-    (the vehicle process answers `(false, '')` for it) only while needed;
+  - reads QtCar's `MEDIA_streamSink` from `com.tesla.CenterDisplay` (the vehicle process answers
+    `(false, '')` for it), and `audioctl stream-dump` only while Music outside is on (sink 2) and a
+    few seconds after, while a marker waits or the beta runs: audiod writes every dump to its syslog
+    (6.7 KB each), so with Music outside off audiod isn't asked;
   - beta on = `games` enabled by `qs-music-beta` and `MEDIA_streamSink` 2. Then every `ROLE_MUSIC`
     stream with a pcm on `SINK_EXTERIOR` gets `audioctl stream <owner> enable <stream> cabin` (QtCar
     still believes it is outside, so the cabin volume stays frozen and the wheel keeps driving
@@ -335,14 +343,16 @@ Decomp refs (`../tesla-dump/2026.38.6/re/ghidra/decomp/libQtCarGUI.so.1.0.0.c`):
 python3 -I -B quick-sounds/blob/gen.py --check   # the rule set matches qs.S and qs2.S
 python3 -I -B quick-sounds/blob/verify.py        # applies the change list to a copy and checks it
 quick-sounds/test/hooks.sh                       # the megaphone overlay hooks, on a stub car API
-quick-sounds/test/music-beta.sh                  # the Music outside (beta) service, on a fake car (~35 s)
+quick-sounds/test/music-beta.sh                  # the Music outside (beta) service, on a fake car (~45 s)
 ```
 
 `test/music-beta.sh` runs the service against a fake `audioctl` (stream-dump's own format), a fake
 `gdbus` and fake relay programs, playing QtCar and the row itself. Its cases: idle, start (the exact
 relay commands), source switch, the stock row taking over, Music outside stopped elsewhere, the
 restore race and its guard window, an unreadable `MEDIA_streamSink`, the stale-marker grace, an Arcade
-takeover, a dead relay, stop, radio, a restart's restore, and the remove hook's marker cleanup.
+takeover, a dead relay, audiod not answering, stop, radio (and FM left on by audiod after a switch),
+a beta end QtCar doesn't answer, a restart's restore, and the remove hook's marker cleanup. Idle, it
+checks that audiod isn't asked at all.
 
 `test/hooks.sh` runs the hooks against a stub car API and a fake `/proc/1/mountinfo`:
 - a fresh install binds the 0755 copy;
@@ -425,7 +435,7 @@ PLT stubs are named through their GOT slot and `.rela.plt`, never through objdum
   `bin/megaphone` first: it needs no UI restart.
 - M5: after a reboot of the car computer, M1 again: the copy and the overlay come back by themselves.
 
-**Music outside (beta), on 1.1.0** (after a UI restart; music playing from a web app first, then
+**Music outside (beta), on 1.1.1** (after a UI restart; music playing from a web app first, then
 Spotify or USB). Over SSH, `cat /run/coilshift/pkgs/io.github.ivan-prodanov.quick-sounds/events.log`
 and `audioctl stream-dump`:
 - B1: tap Music outside (beta). The cabin keeps playing at the same volume; outside is clearly louder
@@ -437,7 +447,8 @@ and `audioctl stream-dump`:
 - B3: switch rows while it plays: beta → Music outside (outside drops to Tesla's plain copy, no gap in
   the cabin) and back. The labels follow.
 - B4: change the music source during the beta (web app → Spotify → USB): outside follows, louder, and
-  only once (no plain copy underneath). FM/XM radio: Tesla's plain copy.
+  only once (no plain copy underneath). FM/XM radio: Tesla's plain copy. FM → web app: the louder
+  copy again (capture `stream-dump` there: does audiod keep FM enabled?).
 - B5: stop it from the Boombox screen's own button during the beta: outside stops within half a second,
   `games` goes off, the music stays in the cabin.
 - B6: Music outside (row 1) behaves exactly as on 1.0.8.

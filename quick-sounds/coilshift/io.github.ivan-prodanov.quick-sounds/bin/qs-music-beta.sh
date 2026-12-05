@@ -13,14 +13,16 @@
 #     MEDIA1 without muting the cabin (a ROLE_MEGAPHONE stream would), at the wheel's outside level.
 # When either goes (the row's Stop, the stock row taking over, Music outside stopped elsewhere,
 # QtCar restarting, an Arcade game taking games), the relay stops within a tick and the stream goes
-# back to the sink QtCar wants: exterior while MEDIA_streamSink is 2, else cabin. A marker that
-# never sees MEDIA_streamSink 2 is turned off after QS_STALE seconds. FM/XM radio has no pcm to
-# tap: Tesla's own copy plays.
+# back to the sink QtCar wants: exterior while MEDIA_streamSink is 2, else cabin (when QtCar or
+# audiod doesn't answer, on a later tick). A marker that never sees MEDIA_streamSink 2 is turned
+# off after QS_STALE seconds. FM/XM radio has no pcm to tap: Tesla's own copy plays.
 #
-# Reads: `audioctl stream-dump` every tick (one socket call); MEDIA_streamSink from the touchscreen
-# process (com.tesla.CenterDisplay; the vehicle process doesn't serve it) only while a marker is
-# on, while active, and for a short guard window after a restore to the exterior. Idle: one
-# stream-dump a second. Every event also goes to $CSDK_RUN/events.log in plain text.
+# Reads: MEDIA_streamSink from the touchscreen process (com.tesla.CenterDisplay; the vehicle
+# process doesn't serve it) every tick. `audioctl stream-dump` only while it matters: while
+# MEDIA_streamSink is 2 and QS_STALE seconds after (and after the start), while a marker waits or
+# the beta runs, and during a guard window. audiod writes every dump to its syslog (6.7 KB each,
+# measured 2026-12-05), so with Music outside off audiod isn't asked at all. Idle: one
+# MEDIA_streamSink read a second. Every event also goes to $CSDK_RUN/events.log in plain text.
 set -u
 set -f   # the chain is split into words; nothing here wants globbing
 : "${CSDK_PACKAGE_DIR:?}"
@@ -99,18 +101,21 @@ set_swapped() {
     if [ -n "$1" ]; then echo "$1" > "$SWAPFILE"; else rm -f "$SWAPFILE"; fi
 }
 
-# restore SINK: put the stream we moved back on QtCar's sink (2 = exterior, else cabin). A move to
-# the exterior is watched for GUARD seconds: a beta stop whose MEDIA_streamSink was read just
-# before QtCar changed it would otherwise leave the music outside.
+# restore SINK: put the stream we moved back on QtCar's sink (2 = exterior, else cabin). With SINK
+# empty (QtCar didn't answer) or no answer from audiod, the stream stays remembered and a later
+# tick restores it. A move to the exterior is watched for GUARD seconds: a beta stop whose
+# MEDIA_streamSink was read just before QtCar changed it would otherwise leave the music outside.
 restore() {
-    local want=cabin to=SINK_CABIN n o r e p s
-    [ -n "$SWAPPED" ] || return 0
+    local want=cabin to=SINK_CABIN n o r e p s d
+    [ -n "$SWAPPED" ] && [ -n "$1" ] || return 0
+    d=$(streams)
+    [ -n "$d" ] || return 0
     if [ "$1" = 2 ]; then want=exterior to=SINK_EXTERIOR; fi
     while read -r n o r e p s; do
         [ "$n" = "$SWAPPED" ] && [ "$e" = 1 ] || continue
         [ "$s" = "$to" ] || send "$o" enable "$n" "$want"
         if [ "$want" = exterior ]; then GUARDED=$n GUARD_LEFT=$GUARD_TICKS; fi
-    done <<< "$(streams)"
+    done <<< "$d"
     set_swapped ''
 }
 
@@ -176,22 +181,29 @@ restart_allowed() {
 }
 
 # active_tick STREAMS: the beta runs. Every music stream QtCar puts on the exterior (the start, a
-# source switch) goes cabin-only and the relay follows it; radio (no pcm) stops the relay.
+# source switch) goes cabin-only and the relay follows it. A radio stream (no pcm) on the exterior
+# stops the relay, unless it was already there when a pcm source last went outside: audiod may
+# keep the old FM stream enabled when the source switches away from it.
 active_tick() {
-    local n o r e p s target='' tpcm='' radio=0
+    local n o r e p s x target='' tpcm='' radio='' keep='' newradio=0
     while read -r n o r e p s; do
         [ "$r" = ROLE_MUSIC ] && [ "$e" = 1 ] || continue
         if [ "$s" = SINK_EXTERIOR ]; then
-            case "$p" in -|none) radio=1; continue ;; esac
+            case "$p" in -|none) radio="$radio $n"; continue ;; esac
             [ "$FAILED" = 0 ] || continue
             send "$o" enable "$n" cabin
             set_swapped "$n"
-            target=$n tpcm=$p
+            target=$n tpcm=$p RADIO_OLD=SWAP
         elif [ "$n" = "$SWAPPED" ] && [ -z "$target" ]; then
             target=$n tpcm=$p
         fi
     done <<< "$1"
-    if [ "$radio" = 1 ] || [ -z "$target" ] || [ "$FAILED" = 1 ]; then
+    [ "$RADIO_OLD" != SWAP ] || RADIO_OLD=$radio
+    for x in $radio; do
+        case " $RADIO_OLD " in *" $x "*) keep="$keep $x" ;; *) newradio=1 ;; esac
+    done
+    RADIO_OLD=$keep
+    if [ "$newradio" = 1 ] || [ -z "$target" ] || [ "$FAILED" = 1 ]; then
         stop_relay
         return
     fi
@@ -214,22 +226,30 @@ active_tick() {
 
 # beta_end REASON SINK: the beta ends: relay off, the stream back on QtCar's sink.
 beta_end() {
-    ACTIVE=0 FAILED=0 RESTARTS='' UNREAD=0
+    ACTIVE=0 FAILED=0 RESTARTS='' UNREAD=0 RADIO_OLD=''
     stop_relay
     restore "$2"
     log info "Music outside (beta) off: $1"
+    [ -z "$SWAPPED" ] || log info "$SWAPPED stays in the cabin until QtCar and audiod answer"
     status ok "Music outside (beta): off."
 }
 
 tick() {
-    local d mark sink=''
+    local d mark sink
+    sink=$(media_sink)
+    if [ "$sink" = 2 ]; then SWEEP=$STALE_TICKS; elif [ "$SWEEP" -gt 0 ]; then SWEEP=$((SWEEP - 1)); fi
+    # Music outside off and nothing pending: audiod isn't asked (each dump goes to its syslog)
+    if [ "$ACTIVE" = 0 ] && [ "$SWEEP" = 0 ] && [ "$MARK_WAIT" = 0 ] && [ -z "$GUARDED" ]; then
+        [ -z "$SWAPPED" ] || restore "$sink"
+        return 0
+    fi
     d=$(streams)
+    [ -n "$d" ] || return 0             # audiod doesn't answer: nothing changes this tick
     mark=$(marker "$d")
-    if [ "$ACTIVE" = 1 ] || [ "$mark" = mine ]; then sink=$(media_sink); fi
     if [ "$ACTIVE" = 1 ] && [ "$mark" = mine ] && [ -z "$sink" ]; then
         UNREAD=$((UNREAD + 1))          # QtCar doesn't answer: hold, up to QS_STALE
         [ "$UNREAD" -ge "$STALE_TICKS" ] || return 0
-        beta_end "QtCar's MEDIA_streamSink unreadable for ${STALE}s" 1
+        beta_end "QtCar's MEDIA_streamSink unreadable for ${STALE}s" ''
         marker_off
         return 0
     fi
@@ -252,6 +272,7 @@ tick() {
         esac
         return 0
     fi
+    [ -z "$SWAPPED" ] || restore "$sink"   # one QtCar or audiod didn't let finish
     [ -z "$GUARDED" ] || guard_tick "$d"
     if [ "$mark" = mine ]; then          # a fresh marker: QtCar's sink 2 is a moment away
         MARK_WAIT=$((MARK_WAIT + 1))
@@ -275,7 +296,8 @@ on_term() {
 export PIPEWIRE_RUNTIME_DIR=/var/run/pipewire
 if [ -r "$GST_VARS" ]; then set -a; . "$GST_VARS"; set +a; fi
 mkdir -p "$RUN" 2>/dev/null
-ACTIVE=0 FAILED=0 RESTARTS='' UNREAD=0 MARK_WAIT=0 GUARDED='' GUARD_LEFT=0
+ACTIVE=0 FAILED=0 RESTARTS='' UNREAD=0 MARK_WAIT=0 GUARDED='' GUARD_LEFT=0 RADIO_OLD=''
+SWEEP=$STALE_TICKS                # the first ticks look at audiod: a marker a previous run left
 P1='' P2='' P3='' RELAY_PCM='' SWAPPED=''
 trap on_term TERM INT HUP
 log info "Music outside (beta) service started"
