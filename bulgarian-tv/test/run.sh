@@ -5,7 +5,10 @@
 #   apply    renders the tile with the web port (from CSDK_WEB_TV_PORT, or asked from the car
 #            API when missing), PUTs it once per run, and the definition is what the car needs:
 #            window name passes the sandbox rule, the start URL and the URL fence are the port's
-#            origin only, video keeps playing in Drive, sound stops when the window closes.
+#            origin only, video keeps playing in Drive, sound stops when the window closes. It
+#            binds Tesla's namespace file where the daemon's nsenter looks, only when /var/run
+#            isn't /run, and logs instead when the namespace never shows up.
+#   tv       the back socat starts in PID 1's network namespace and the front in the tile's.
 #   handler  Host check, GET only, static files without path tricks, the channel list, each
 #            channel's way to its link (BNT through the relay with BNT's Referer, Euronews and
 #            ON AIR straight, NOVA from Nova Play's page data with nova.bg as fallback, bTV's
@@ -108,18 +111,24 @@ export FAKE_LOG="$work/calls" FAKE_MODE=''
 
 # ---------------- apply ----------------
 id=io-github-ivan-prodanov-bulgarian-tv.tv
+# A car root as on 2026.38.6: /run and /var/run apart, Tesla's namespace under /var/run/netns.
+root="$work/root"
+mkdir -p "$root/run" "$root/var/run/netns"
+: > "$root/var/run/netns/chromium-entertainment"
 for run in 1 2; do
     PATH="$work/bin:$PATH" CSDK_PKG=io.github.ivan-prodanov.bulgarian-tv CSDK_PACKAGE_DIR="$pkg" \
         CSDK_RUN="$work/run" CSDK_API_SOCKET="$work/sock" CSDK_TOKEN=t CSDK_WEB_TV_PORT=29777 \
-        bash "$pkg/hooks/apply.sh"
+        CSDK_FAKE_ROOT="$root" bash "$pkg/hooks/apply.sh"
     rc=$?
     desc="apply run $run exits 0"; check [ "$rc" = 0 ]
 done
 def="$work/run/tile/def"
 desc="each apply PUTs the tile once with the rendered dir"
 check [ "$(grep -c "PUT http://csdk/v1/tiles/tv " "$FAKE_LOG")" = 2 ]
-desc="apply doesn't ask for a port it was given"
-check [ "$(grep -c 'csdk/v1/web/' "$FAKE_LOG")" = 0 ]
+desc="each apply binds Tesla's namespace file where the daemon's nsenter looks"
+check [ "$(grep -c '^PUT http://csdk/v1/binds/netns-chromium-entertainment ref= auth=yes data={"source":"/var/run/netns/chromium-entertainment","target":"/run/netns/chromium-entertainment"} ' "$FAKE_LOG")" = 2 ]
+desc="the given port wins over the one the web call returns"
+check grep -q 'STARTING_URL="http://127.0.0.1:29777/"' "$def/config"
 desc="def holds exactly config, the icon, webapp.json and the locale file"
 check [ "$(cd "$def" && ls | tr '\n' ' ')" = "config icon_tv.png webapp.json webappLocData_en.json " ]
 no_placeholder() { ! grep -q -E '@ID@|@PORT@' "$def/config" "$def/webapp.json" "$def/webappLocData_en.json"; }
@@ -165,6 +174,53 @@ rc=$?
 desc="without CSDK_WEB_TV_PORT, apply asks the car API (PUT /web/tv) and uses its port"
 check [ "$rc" = 0 ] && grep -q 'STARTING_URL="http://127.0.0.1:29811/"' "$work/run2/tile/def/config" \
     && grep -q '^PUT http://csdk/v1/web/tv ' "$FAKE_LOG"
+
+apply_in() {  # apply_in ROOT: one apply against that car root, waiting at most a moment
+    : > "$FAKE_LOG"; rm -rf "$work/run3"
+    PATH="$work/bin:$PATH" CSDK_PKG=io.github.ivan-prodanov.bulgarian-tv CSDK_PACKAGE_DIR="$pkg" \
+        CSDK_RUN="$work/run3" CSDK_API_SOCKET="$work/sock" CSDK_TOKEN=t CSDK_WEB_TV_PORT=29777 \
+        CSDK_FAKE_ROOT="$1" TV_NS_WAIT=1 bash "$pkg/hooks/apply.sh"
+}
+mkdir -p "$work/nons/run" "$work/nons/var/run"
+apply_in "$work/nons"; rc=$?
+desc="no namespace yet: the tile is still put, no bind, a warning in the log"
+check [ "$rc" = 0 ] && grep -q '^PUT http://csdk/v1/tiles/tv ' "$FAKE_LOG" && ! grep -q 'v1/binds/' "$FAKE_LOG" \
+    && grep -q '^POST http://csdk/v1/log .*"level":"warn".*namespace isn' "$FAKE_LOG"
+mkdir -p "$work/linked/run/netns" "$work/linked/var"
+: > "$work/linked/run/netns/chromium-entertainment"
+ln -s ../run "$work/linked/var/run"
+apply_in "$work/linked"; rc=$?
+desc="where /var/run is /run, nothing to bind"
+check [ "$rc" = 0 ] && grep -q '^PUT http://csdk/v1/tiles/tv ' "$FAKE_LOG" && ! grep -q 'v1/binds/' "$FAKE_LOG"
+
+# ---------------- tv ----------------
+# Fake nsenter/socat/ip: nsenter logs the namespace it was asked for and runs the rest, socat
+# just stays up, ip shows a loopback. No /proc here, so the front is restarted every second;
+# two seconds are enough to see both starts.
+mkdir -p "$work/tvbin" "$work/tvrun"
+cat > "$work/tvbin/nsenter" <<'EOF'
+#!/bin/bash
+echo "nsenter $1 $3 $4" >> "$TV_LOG"
+shift 2; exec "$@"
+EOF
+printf '#!/bin/bash
+exec sleep 30
+' > "$work/tvbin/socat"
+printf '#!/bin/bash
+echo "    inet 127.0.0.1/8 scope host lo"
+' > "$work/tvbin/ip"
+chmod 755 "$work/tvbin"/*
+: > "$work/nsfile"
+export TV_LOG="$work/tv.log"; : > "$TV_LOG"
+PATH="$work/tvbin:$PATH" CSDK_PACKAGE_DIR="$pkg" CSDK_RUN="$work/tvrun" CSDK_WEB_TV_PORT=29777 \
+    TV_NSFILE="$work/nsfile" TV_MAINNS=/main/ns bash "$pkg/bin/tv" 2>/dev/null &
+tvpid=$!
+sleep 2; kill "$tvpid" 2>/dev/null; wait "$tvpid" 2>/dev/null
+pkill -f 'sleep 30' 2>/dev/null
+desc="tv: the handler's socat starts in PID 1's namespace"
+check grep -q "^nsenter --net=/main/ns $work/tvbin/socat UNIX-LISTEN:$work/tvrun/tv.sock," "$TV_LOG"
+desc="tv: the listener starts in the tile's namespace, on 127.0.0.1:<port>"
+check grep -q "^nsenter --net=$work/nsfile $work/tvbin/socat TCP-LISTEN:29777,bind=127.0.0.1," "$TV_LOG"
 
 # ---------------- handler ----------------
 # A package dir with the real handler and a stand-in web/.

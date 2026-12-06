@@ -35,13 +35,25 @@ Not a byte patch. Three pieces, all through the CoilShift car API:
 
 - **The service** (`bin/tv`) serves the TV page and a small API on the package's web port. The
   daemon allocates that port in the `chromium-entertainment` network namespace, where the tile's
-  Chromium runs.
-  - A `socat` inside that namespace listens on `127.0.0.1:<port>` and hands each connection to a
+  Chromium runs, and starts the service inside that namespace.
+  - A `socat` in that namespace listens on `127.0.0.1:<port>` and hands each connection to a
     Unix socket.
-  - A second `socat` in the root namespace runs one `bin/handler` per connection.
-  - The handler fetches from the root namespace because the tile's namespace has no working DNS
-    for anything but Chromium. Both namespaces leave the car through the same uplink and NAT, so
-    the public IP is the same. Checked on the car 2026-12-05: both showed the same address on LTE.
+  - A second `socat` in the car's main namespace (PID 1's) runs one `bin/handler` per connection.
+  - Each `socat` enters its namespace by path, so the service works wherever it's started.
+  - The handler fetches from the main namespace because the tile's namespace has no working DNS
+    for anything but Chromium (on the car, curl gets nowhere inside it). Both namespaces leave the
+    car through the same uplink and NAT, so the public IP is the same. Checked on the car
+    2026-12-05: both showed the same address on LTE.
+- **The namespace bind.** The daemon starts the service with
+  `nsenter --net=/run/netns/chromium-entertainment`. Tesla keeps its namespaces in
+  `/var/run/netns`, and on this firmware `/var/run` is a folder of its own, not a link to `/run`.
+  - So that path doesn't exist, the service can't start, and the tile says "127.0.0.1 refused to
+    connect". That's what 1.0.0 did on the car.
+  - The apply hook asks the car API to bind Tesla's namespace file at the daemon's path
+    (`PUT /v1/binds/netns-chromium-entertainment`), as CoilShift's own claude extension does. The
+    ledger takes the bind out on removal, and the hook makes it again every boot.
+  - If the namespace isn't there yet, the hook waits up to 40 s for Tesla's browser to create it.
+    On the car it appeared within seconds of boot.
 - **The handler** (`bin/handler`, bash + curl + jq) answers:
   - `/` and `web/`'s files;
   - `/api/channels`;
@@ -116,7 +128,9 @@ There is no network: a fake curl stands in for the car API and the broadcasters.
 
 ## Status
 
-📦 Published 2026-12-06 (1.0.0). Offline-tested; all nine links and the BNT relay were checked
-live from a Mac in Bulgaria, and the page in a browser: playing, zapping, the channel row, the
-geo card clearing by itself, and a 20 s dropout ridden out. Not yet installed on the car, so the
-service in Tesla's network namespace, touch and autoplay on the car's screen are untested.
+📦 Published 2026-12-06 (1.0.0); 1.0.1 fixes the start on the car (the namespace bind above).
+Offline-tested; all nine links and the BNT relay were checked live from a Mac in Bulgaria, and
+the page in a browser: playing, zapping, the channel row, the geo card clearing by itself, and
+a 20 s dropout ridden out. On the car, 1.0.0 installed but its service couldn't start. The hop
+from the tile's namespace to the main one was checked by hand there. Touch and autoplay on the
+car's screen are untested.

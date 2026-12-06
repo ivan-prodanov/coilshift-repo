@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "id": "io.github.ivan-prodanov.bulgarian-tv",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": ">=1.0 <2",
   "title": "Bulgarian TV",
   "summary": "Bulgaria's free national TV channels, live, like a TV: it opens on the last channel, swipe up or down to change channel, tap for the channel row. BNT 1-4, bTV, NOVA, NOVA NEWS, Bulgaria ON AIR, Euronews Bulgaria, from the broadcasters' own free streams.",
-  "capabilities": ["service", "web.listen", "tile"],
+  "capabilities": ["service", "web.listen", "tile", "bind"],
   "web": [{"name": "tv", "service": "tv"}],
   "hooks": {
     "apply": [
