@@ -1,0 +1,356 @@
+#!/bin/bash
+# handler: answers one HTTP/1.1 request on stdin/stdout; bin/tv runs one per connection.
+# Bash 3.2, the car's. Needs curl, jq, sed, grep, tr.
+#
+#   GET /                       the TV page (web/index.html)
+#   GET /<file>                 a file of web/ (names of letters, digits, '.', '-', '_' only)
+#   GET /api/channels           {"channels":[{"id","num","name"}, ...]} in channel order
+#   GET /api/stream?ch=<id>     {"url":"https://…m3u8"} | {"error":"geo"} | {"error":"unavailable"}
+#   GET /api/now?ch=<id>        {"title":"…"}, "" where the broadcaster publishes nothing
+#   GET /hls/<key>/<edge>/<path>  a playlist or segment relayed from a *-ts.cdn.bg edge with
+#                               the Referer its site wants (BNT 1-3; see relayed below)
+#
+# Only GET, and only for Host 127.0.0.1:<port> or localhost:<port>, so another site can't
+# reach it through DNS rebinding. Each /api/stream call fetches a fresh link the way the
+# broadcaster's own website does. Every link but Nova Play's is tied to the public IP that
+# fetched it, which is why the car fetches it, not a server somewhere else.
+#
+# Sources (checked 2026-12-06):
+#   BNT 1-4, Bulgaria ON AIR, Euronews  the broadcaster's live page names its i.cdn.bg player;
+#       the player's HTML carries the HLS link. BNT's and Nova's players answer only with
+#       their own site as the Referer. Outside Bulgaria BNT's says "geo-restricted".
+#   NOVA, NOVA NEWS  Nova Play's live page data (no DRM, allowed worldwide, the link is not tied
+#       to an IP, so it survives a phone hotspot changing its address); nova.bg's player is
+#       the fallback.
+#   bTV  btvplus.bg's own chain: an access token from bTV's DAI service, a Google DAI stream,
+#       then a Video Stitcher session whose playUri is the HLS link (bTV's ads stitched in).
+set -u
+export LC_ALL=C
+WEB=${CSDK_PACKAGE_DIR:?}/web
+RUN=${CSDK_RUN:?}
+PORT=${CSDK_WEB_TV_PORT:?}
+CURL=${TV_CURL:-curl}
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36'
+
+# Channel order is the remote's: id|number|name.
+CHANNELS='bnt1|1|БНТ 1
+btv|2|bTV
+nova|3|NOVA
+bnt2|4|БНТ 2
+bnt3|5|БНТ 3
+onair|6|Bulgaria ON AIR
+novanews|7|NOVA NEWS
+euronews|8|Euronews България
+bnt4|9|БНТ 4'
+
+log() { printf 'bulgarian-tv: %s\n' "$*" >&2; }
+
+send() { # send STATUS CONTENT-TYPE BODY (LC_ALL=C: ${#} counts bytes)
+    printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n%s' \
+        "$1" "$2" "${#3}" "$3"
+}
+json() { send '200 OK' 'application/json; charset=utf-8' "$1"; }
+not_found() { send '404 Not Found' 'text/plain; charset=utf-8' 'not found'; }
+
+send_file() { # send_file CONTENT-TYPE FILE
+    local n
+    n=$(wc -c < "$2" | tr -d ' ')
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %s\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n' "$1" "$n"
+    cat "$2"
+}
+
+# One /api/stream answer may take every upstream call in its chain (bTV: four; BNT and NOVA:
+# up to four with a retry or the fallback), so the chain shares one time budget: each call gets
+# at most 8 s and never more than what is left, and a call with under 2 s left isn't made. The
+# page waits 35 s for /api/stream, comfortably more than the 24 s budget.
+DEADLINE=0
+left() { # left: seconds the next upstream call may take, or fail when the budget is spent
+    local n=8
+    if [ "$DEADLINE" -gt 0 ]; then n=$((DEADLINE - SECONDS)); fi
+    [ "$n" -gt 8 ] && n=8
+    [ "$n" -ge 2 ] || return 1
+    echo "$n"
+}
+
+fetch() { # fetch URL [REFERER]: the body, as a desktop Chrome would get it
+    local m
+    m=$(left) || return 1
+    "$CURL" -s -L --compressed -m "$m" -A "$UA" ${2:+-e "$2"} "$1"
+}
+
+# icdn KEY PAGE REFERER: "url https://…" | "geo" | "error …"
+# PAGE names the player (i.cdn.bg/live/<id>); the id is kept in $RUN/ids/KEY and looked up
+# again when the player stops giving a link.
+icdn() {
+    local idf=$RUN/ids/$1 id html m try
+    for try in 1 2; do
+        id=''
+        if [ "$try" = 1 ] && [ -f "$idf" ]; then id=$(cat "$idf"); fi
+        if [ -z "$id" ]; then
+            id=$(fetch "$2" | grep -o -E 'i\.cdn\.bg/live/[A-Za-z0-9]+' | head -1 | sed 's#.*/##')
+            if [ -z "$id" ]; then echo "error no player on $2"; return; fi
+            mkdir -p "$RUN/ids"
+            printf '%s\n' "$id" > "$idf.$$" && mv -f "$idf.$$" "$idf"
+        fi
+        html=$(fetch "https://i.cdn.bg/live/$id" "$3")
+        case $html in *[Gg]eo-restricted*|*[Gg]eo-blocked*) echo geo; return ;; esac
+        m=$(printf '%s' "$html" | grep -o -E '//[^"'"'"' <>]+\.m3u8[^"'"'"' <>]*' | head -1)
+        if [ -n "$m" ]; then echo "url https:$m"; return; fi
+        rm -f "$idf"
+    done
+    echo "error no link in the player"
+}
+
+# novaplay SLUG: "url https://…" | "error …", from play.nova.bg/live/SLUG's page data
+novaplay() {
+    local data u
+    data=$(fetch "https://play.nova.bg/live/$1" | tr -d '\n' \
+        | sed -n -e 's/.*id="__NEXT_DATA__"[^>]*>//' -e 's#</script>.*##p')
+    [ -n "$data" ] || { echo "error no page data"; return; }
+    u=$(printf '%s' "$data" | jq -r '[.props.pageProps.screen.layouts[]?.topic.streams[]?
+            | select(.has_drm != true) | .links.play.href // empty] | first // empty' 2>/dev/null)
+    case $u in https://*.m3u8*) echo "url $u" ;; *) echo "error no link in the page data" ;; esac
+}
+
+# btv: "url https://…" | "geo" | "error …", btvplus.bg's chain
+btv() {
+    local tok='' sid='' play='' body m
+    if m=$(left); then
+        tok=$("$CURL" -s -m "$m" -A "$UA" -H 'Content-Type: application/json' \
+            https://dai-api.bweb.bg:3000/get-token | jq -r '.access_token // empty' 2>/dev/null)
+    fi
+    if [ -n "$tok" ] && m=$(left); then
+        sid=$("$CURL" -s -m "$m" -A "$UA" -X POST -d '' \
+            'https://dai.google.com/ssai/pods/api/v1/network/120344282/custom_asset/239117298520-europe-west1-btv-vbr/stream?manifest-type=hls' \
+            | jq -r '.stream_id // empty' 2>/dev/null)
+    fi
+    if [ -n "$sid" ] && m=$(left); then
+        body=$(jq -cn --arg s "$sid" '{live_config:"projects/239117298520/locations/europe-west1/liveConfigs/btv-vbr",gam_settings:{stream_id:$s}}')
+        play=$("$CURL" -s -m "$m" -A "$UA" -X POST -H "Authorization: Bearer $tok" \
+            -H 'Content-Type: application/json' --data-binary "$body" \
+            https://videostitcher.googleapis.com/v1/projects/239117298520/locations/europe-west1/liveSessions \
+            | jq -r '.playUri // empty' 2>/dev/null)
+        case $play in https://*) echo "url $play"; return ;; esac
+    fi
+    # The chain failed: say so plainly if bTV's own country check says this IP is abroad.
+    case $(fetch https://btvplus.bg/lbin/global/geoip_check.php) in
+        *'"restricted":true'*) echo geo ;;
+        *) echo "error the bTV chain failed${tok:+ after the token}${sid:+ after the DAI stream}" ;;
+    esac
+}
+
+referer() { # referer KEY: the site a relayed CDN wants to see
+    case $1 in
+        bnt) echo https://tv.bnt.bg/ ;;
+        *) return 1 ;;
+    esac
+}
+
+# relayed KEY RESULT: an icdn result turned into a same-origin link through /hls/KEY/.
+# BNT 1-3's CDN serves the real channel only to requests with BNT's Referer (anything else
+# gets a stand-in slate, /nbg/ad/, with HTTP 200), and a page can't set a Referer. So their
+# playlists and segments come through the helper (relay below). The load balancer's redirect
+# to an edge is followed here, so the page's relative playlist entries land on the edge.
+relayed() {
+    local u meta code edge rest m
+    case $2 in url\ https://*) ;; *) echo "$2"; return ;; esac
+    u=${2#url }
+    # The relay follows no redirects (the slate comes as one), so it needs the edge itself:
+    # the link answers 200 when it is on an edge already, else it redirects to one.
+    m=$(left) || { echo "error no time left to find the edge"; return; }
+    meta=$("$CURL" -s -m "$m" -A "$UA" -e "$(referer "$1")" -o /dev/null \
+        -w '%{http_code} %{redirect_url}' "$u")
+    code=${meta%% *}
+    edge=${meta#* }
+    case $code in
+        200) ;;
+        30[1278])
+            case $edge in
+                */nbg/ad/*) echo geo; return ;;
+                https://*-ts.cdn.bg/*) u=$edge ;;
+                *) edge=${edge#*://}; echo "error the link redirected to ${edge%%/*}"; return ;;
+            esac ;;
+        *) echo "error the link answered HTTP $code"; return ;;
+    esac
+    rest=${u#https://}
+    echo "url /hls/$1/$rest"
+}
+
+# relay KEY HOST/PATH[?QUERY]: one playlist or segment from a *-ts.cdn.bg edge with KEY's
+# Referer. An answer that isn't the channel (an error, a cut-off playlist, or the CDN's
+# stand-in slate, which comes as a redirect to /nbg/ad/) is a 502, so the page's player
+# retries and in the end asks /api/stream for a fresh link. No redirect is followed: the edge
+# itself answers 200, and relayed() resolved the load balancer's redirect already.
+relay() {
+    local key=$1 rest=$2 host ref type
+    host=${rest%%/*}
+    case $host in *[!a-z0-9.-]*|'') not_found; return ;; esac
+    case $host in *-ts.cdn.bg) ;; *) not_found; return ;; esac
+    case $rest in */../*|*/./*|*[!A-Za-z0-9._~=+/%?\&-]*) not_found; return ;; esac
+    ref=$(referer "$key") || { not_found; return; }
+    case ${rest%%\?*} in
+        *.m3u8) relay_playlist "$key" "$rest" "$ref"; return ;;
+        *.ts) type='video/mp2t' ;;
+        *.aac) type='audio/aac' ;;
+        *) type='application/octet-stream' ;;
+    esac
+    # A segment (about 2-3.5 MB for 10 s) is passed through as it arrives, never stored:
+    # hls.js gets the headers at once and measures the real speed, and a client that goes away
+    # (a channel change) closes the pipe, which stops the download. The upstream
+    # Content-Length goes along, so a transfer cut off upstream fails in the browser and
+    # hls.js fetches that segment again. curl gives up on a transfer under 2 KB/s for 15 s.
+    "$CURL" -s -i --connect-timeout 8 -m 90 -y 15 -Y 2048 -A "$UA" -e "$ref" "https://$rest" \
+        | relay_pass "$key" "$host" "$type"
+}
+
+# relay_pass KEY HOST TYPE: curl -i's output on stdin; the answer to the page on stdout.
+# bash reads a pipe a byte at a time, so after the header block `cat` gets the body intact.
+relay_pass() {
+    local line status='' len='' loc='' done=0
+    if IFS= read -r line; then
+        line=${line%$'\r'}
+        case $line in HTTP/*) status=${line#* }; status=${status%% *} ;; esac
+        while IFS= read -r line; do
+            line=${line%$'\r'}
+            if [ -z "$line" ]; then done=1; break; fi
+            case $line in
+                [Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]:*)
+                    len=${line#*:}; len=${len//[[:space:]]/} ;;
+                [Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:*) loc=${line#*:} ;;
+            esac
+        done
+    fi
+    case $loc in */nbg/ad/*) status="$status (the slate)" ;; esac
+    if [ "$done" != 1 ] || [ "$status" != 200 ]; then
+        log "relay $1 $2: HTTP ${status:-none}"
+        send '502 Bad Gateway' 'text/plain; charset=utf-8' "upstream ${status:-none}"
+        return
+    fi
+    local cl=''
+    case $len in ''|*[!0-9]*) ;; *) cl="Content-Length: $len"$'\r\n' ;; esac
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n' \
+        "$3" "$cl"
+    cat
+}
+
+# relay_playlist KEY HOST/PATH REFERER: a playlist is small and gets its absolute cdn.bg links
+# pointed back through /hls/KEY/, so it is fetched whole first and sent only when complete.
+relay_playlist() {
+    local key=$1 rest=$2 ref=$3 tmp meta rc code
+    mkdir -p "$RUN/tmp"
+    tmp=$RUN/tmp/relay.$$
+    RELAY_TMP=$tmp
+    trap 'rm -f "$RELAY_TMP" "$RELAY_TMP.m3u8"' EXIT
+    meta=$("$CURL" -s --connect-timeout 5 -m 8 -A "$UA" -e "$ref" -o "$tmp" \
+        -w '%{http_code} %{redirect_url}' "https://$rest")
+    rc=$?
+    code=${meta%% *}
+    case ${meta#* } in */nbg/ad/*) code="$code (the slate)" ;; esac
+    [ "$rc" = 0 ] || code="$code, curl $rc"
+    if [ "$code" != 200 ] || [ "$(head -c 7 "$tmp" 2>/dev/null)" != '#EXTM3U' ]; then
+        log "relay $key ${rest%%/*}: playlist HTTP $code"
+        send '502 Bad Gateway' 'text/plain; charset=utf-8' "upstream $code"
+        return
+    fi
+    sed "s#https://\([a-z0-9-]*-ts\.cdn\.bg\)/#/hls/$key/\1/#g" "$tmp" > "$tmp.m3u8" \
+        && mv -f "$tmp.m3u8" "$tmp"
+    send_file 'application/vnd.apple.mpegurl' "$tmp"
+}
+
+stream() { # stream CHANNEL
+    local r b=24
+    case ${TV_BUDGET:-} in ''|*[!0-9]*) ;; *) b=$TV_BUDGET ;; esac  # TV_BUDGET: the tests'
+    DEADLINE=$((SECONDS + b))
+    case $1 in
+        bnt1) r=$(relayed bnt "$(icdn bnt1 https://tv.bnt.bg/ https://tv.bnt.bg/)") ;;
+        bnt2) r=$(relayed bnt "$(icdn bnt2 https://tv.bnt.bg/bnt2 https://tv.bnt.bg/)") ;;
+        bnt3) r=$(relayed bnt "$(icdn bnt3 https://tv.bnt.bg/bnt3 https://tv.bnt.bg/)") ;;
+        bnt4) r=$(icdn bnt4 https://tv.bnt.bg/bnt4 https://tv.bnt.bg/) ;;
+        onair) r=$(icdn onair https://www.bgonair.bg/tvonline https://www.bgonair.bg/) ;;
+        euronews) r=$(icdn euronews https://euronews.bg/euronews-na-zhivo/ https://euronews.bg/) ;;
+        nova)
+            r=$(novaplay nova-play)
+            case $r in url\ *) ;; *) log "nova: $r; trying nova.bg"; r=$(icdn nova https://nova.bg/live https://nova.bg/) ;; esac ;;
+        novanews)
+            r=$(novaplay nova-news)
+            case $r in url\ *) ;; *) log "novanews: $r; trying nova.bg"; r=$(icdn novanews https://nova.bg/live/news https://nova.bg/) ;; esac ;;
+        btv) r=$(btv) ;;
+        *) send '404 Not Found' 'application/json' '{"error":"unknown channel"}'; return ;;
+    esac
+    case $r in
+        url\ https://*|url\ /hls/*) json "$(jq -cn --arg u "${r#url }" '{url:$u}')" ;;
+        geo) json '{"error":"geo"}' ;;
+        *) log "$1: ${r:-no answer}"; json '{"error":"unavailable"}' ;;
+    esac
+}
+
+now() { # now CHANNEL: what's on, where the broadcaster publishes it (BNT)
+    local n='' t=''
+    case $1 in bnt1) n=1 ;; bnt2) n=2 ;; bnt3) n=3 ;; bnt4) n=4 ;; esac
+    if [ -n "$n" ]; then
+        t=$(fetch "https://bnt.bg/tv/schedule_name_iframe/$n" | tr -d '\n' \
+            | grep -o '<span class="bold">[^<]*</span>' | head -1 \
+            | sed -e 's/<[^>]*>//g' -e 's/&quot;/"/g' -e "s/&#039;/'/g" -e 's/&amp;/\&/g' \
+                  -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    fi
+    json "$(jq -cn --arg t "$t" '{title:$t}')"
+}
+
+channels() {
+    printf '%s\n' "$CHANNELS" | jq -R -s -c \
+        'split("\n") | map(select(length > 0) | split("|") | {id: .[0], num: (.[1] | tonumber), name: .[2]}) | {channels: .}'
+}
+
+static() { # static PATH
+    local name=${1#/} type
+    case $name in ''|.*|*[!A-Za-z0-9._-]*) not_found; return ;; esac
+    [ -f "$WEB/$name" ] || { not_found; return; }
+    case $name in
+        *.html) type='text/html; charset=utf-8' ;;
+        *.css) type='text/css; charset=utf-8' ;;
+        *.js) type='text/javascript; charset=utf-8' ;;
+        *.json) type='application/json; charset=utf-8' ;;
+        *.png) type='image/png' ;;
+        *.svg) type='image/svg+xml' ;;
+        *.txt) type='text/plain; charset=utf-8' ;;
+        *) not_found; return ;;
+    esac
+    send_file "$type" "$WEB/$name"
+}
+
+# --- one request ---
+IFS= read -r -t 15 line || exit 0
+line=${line%$'\r'}
+method=${line%% *}
+target=${line#* }
+target=${target%% *}
+host=''
+while IFS= read -r -t 15 h; do
+    h=${h%$'\r'}
+    [ -z "$h" ] && break
+    case $h in [Hh][Oo][Ss][Tt]:*) host=${h#*:}; host=${host# } ;; esac
+done
+
+case $host in
+    "127.0.0.1:$PORT"|"localhost:$PORT") ;;
+    *) send '403 Forbidden' 'text/plain; charset=utf-8' 'forbidden'; exit 0 ;;
+esac
+[ "$method" = GET ] || { send '405 Method Not Allowed' 'text/plain; charset=utf-8' 'GET only'; exit 0; }
+
+path=${target%%\?*}
+query=''
+case $target in *\?*) query=${target#*\?} ;; esac
+ch=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^ch=\([a-z0-9]*\)$/\1/p' | head -1)
+
+case $path in
+    /) send_file 'text/html; charset=utf-8' "$WEB/index.html" ;;
+    /api/channels) json "$(channels)" ;;
+    /api/stream) stream "$ch" ;;
+    /api/now) now "$ch" ;;
+    /api/*) not_found ;;
+    /hls/*/*)
+        rest=${target#/hls/}
+        relay "${rest%%/*}" "${rest#*/}" ;;
+    *) static "$path" ;;
+esac
+exit 0

@@ -1,0 +1,81 @@
+#!/bin/bash
+# tv: CoilShift service (restart: always). Bash 3.2, the car's.
+#
+# Serves the TV page and its small API on the package's web port, which the daemon allocates in
+# the chromium-entertainment network namespace (CSDK_WEB_TV_PORT), the namespace the tile's
+# Chromium runs in. Two socat processes:
+#
+#   front  inside chromium-entertainment: listens on 127.0.0.1:<port> and passes each
+#          connection to a Unix socket in $CSDK_RUN.
+#   back   in the root namespace, like every CoilShift service: one bin/handler per
+#          connection. The handler fetches the broadcasters' stream links from here because
+#          the tile's namespace has no working resolver of its own (Chromium is handed one by
+#          its sandbox; `ip netns exec` gets the root's 127.0.0.1, which isn't there). Both
+#          namespaces leave the car through the same uplink and NAT, so a link minted here is
+#          tied to the same public IP the player then fetches it from.
+#
+# The namespace doesn't exist after a boot: Tesla's sandbox creates it when the first tile of
+# that profile opens, brings its loopback up and then starts that tile's Chromium. So the
+# front waits for the namespace's 127.0.0.1 itself, checking often enough to be listening
+# before that Chromium asks for the page, and is started again on its own if it ends or the
+# namespace is made anew. If the back ends, the service exits and the daemon starts it again.
+set -u
+: "${CSDK_PACKAGE_DIR:?}" "${CSDK_RUN:?}" "${CSDK_WEB_TV_PORT:?}"
+export LC_ALL=C
+export PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
+
+ns=chromium-entertainment
+nsfile=/var/run/netns/$ns
+port=$CSDK_WEB_TV_PORT
+sock=$CSDK_RUN/tv.sock
+bash_bin=$(command -v bash) || bash_bin=/bin/bash
+socat_bin=$(command -v socat) || { echo "bulgarian-tv: socat not found" >&2; sleep 60; exit 1; }
+ip_bin=$(command -v ip) || { echo "bulgarian-tv: ip not found" >&2; sleep 60; exit 1; }
+
+# Relay temp files of handlers that were killed outright (/run is memory).
+rm -rf "$CSDK_RUN/tmp"
+mkdir -p "$CSDK_RUN/ids"
+
+front='' back=''
+stop() {
+    [ -n "$front" ] && kill "$front" 2>/dev/null
+    [ -n "$back" ] && kill "$back" 2>/dev/null
+}
+trap 'stop; exit 0' TERM INT
+trap stop EXIT
+# A nap the TERM trap can cut short (a foreground sleep would hold it back).
+nap() { sleep "$1" & wait $! 2>/dev/null; }
+quicknap() { sleep 0.3 2>/dev/null & wait $! 2>/dev/null || nap 1; }
+
+# The package tree is noexec, so the handler runs through bash.
+"$socat_bin" UNIX-LISTEN:"$sock",fork,unlink-early,mode=600,max-children=32 \
+    EXEC:"$bash_bin $CSDK_PACKAGE_DIR/bin/handler" &
+back=$!
+
+lo_up() { "$ip_bin" netns exec "$ns" "$ip_bin" -4 addr show dev lo 2>/dev/null | grep -q 'inet 127\.0\.0\.1'; }
+front_ok() { kill -0 "$front" 2>/dev/null && [ "/proc/$front/ns/net" -ef "$nsfile" ]; }
+
+said=''
+while kill -0 "$back" 2>/dev/null; do
+    if [ -n "$front" ] && front_ok; then
+        nap 5
+        continue
+    fi
+    if [ -n "$front" ]; then
+        kill "$front" 2>/dev/null
+        front=''
+        [ -n "$said" ] || { echo "bulgarian-tv: the listener ended; starting it again" >&2; said=1; }
+        nap 1
+    fi
+    # Wait for the namespace and its loopback: checking the file is free, `ip` only once it's there.
+    until [ -e "$nsfile" ] && lo_up; do
+        kill -0 "$back" 2>/dev/null || break 2
+        quicknap
+    done
+    "$ip_bin" netns exec "$ns" "$socat_bin" \
+        TCP-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork,max-children=32 UNIX-CONNECT:"$sock" &
+    front=$!
+    nap 1
+done
+echo "bulgarian-tv: the handler's listener ended; restarting" >&2
+exit 1

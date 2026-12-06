@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Bulgarian TV</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="video" playsinline disablepictureinpicture disableremoteplayback></video>
+
+<div id="card" class="card" hidden>
+  <div class="card-panel">
+    <div class="card-channel"><span id="card-num"></span><span id="card-name"></span></div>
+    <div id="card-title" class="card-title"></div>
+    <div id="card-text" class="card-text"></div>
+  </div>
+</div>
+
+<div id="surface" class="surface"></div>
+
+<div id="spinner" class="spinner" hidden></div>
+
+<div id="banner" class="banner" aria-live="polite">
+  <div id="banner-num" class="banner-num"></div>
+  <div class="banner-info">
+    <div id="banner-name" class="banner-name"></div>
+    <div id="banner-now" class="banner-now"></div>
+  </div>
+</div>
+
+<div id="chip" class="chip" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 9.5l5 5m0-5l-5 5" class="x"/></svg>
+  <span id="chip-text">Tap for sound</span>
+</div>
+
+<nav id="strip" class="strip" aria-label="Channels"></nav>
+
+<script src="hls.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

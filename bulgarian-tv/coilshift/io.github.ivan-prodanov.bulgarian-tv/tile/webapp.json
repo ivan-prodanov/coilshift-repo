@@ -1,0 +1,35 @@
+{
+  "@ID@": {
+    "title": "Bulgarian TV",
+    "url": "http://127.0.0.1:@PORT@/",
+    "platforms": [
+      "ice",
+      "infoz",
+      "krk2e"
+    ],
+    "useBrowserDeepLink": false,
+    "allowWebBrowserURLs": false,
+    "allowedUrls": [
+      "^http://127\\.0\\.0\\.1:@PORT@/.*",
+      "^http://localhost:@PORT@/.*"
+    ],
+    "showLoading": true,
+    "iconImage": "./icon_tv.png",
+    "buttonImage": "./icon_tv.png",
+    "showInLauncher": true,
+    "allowedWithBaseConnectivity": true,
+    "allowInDrive": true,
+    "canMaximizeAppWindow": true,
+    "showAppWindowTopBar": true,
+    "verticalOffsetForTopAppWindowBar": 60,
+    "appWindowDefaultOpensToMaximized": false,
+    "appWindowBackgroundColorDefinition": "#000000 #000000 #000000",
+    "isBackgroundMainlyDark": true,
+    "supportScrollWheelNavigation": false,
+    "loadingTransitionMsBeforeShow": 300,
+    "allowBackgroundAudioWhenDismissed": false,
+    "zoom": {
+      "default": 0.0
+    }
+  }
+}
